@@ -127,7 +127,7 @@ mod tests {
 
     fn hs256_token(secret: &str, claims: serde_json::Value) -> String {
         use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
-        let key = EncodingKey::from_secret(secret.as_bytes());
+        let key = EncodingKey::from_secret(secret.as_bytes()).unwrap();
         encode(&Header::new(Algorithm::HS256), &claims, &key).unwrap()
     }
 
