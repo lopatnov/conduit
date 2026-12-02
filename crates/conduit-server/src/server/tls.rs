@@ -69,8 +69,10 @@ pub fn make_tls_settings(
     Ok(settings)
 }
 
-/// Validated TLS inputs that can yield one [`TlsSettings`] per listener port without
-/// re-validating the certificate/key pair or reloading the mTLS CA across a port range.
+/// Validated TLS inputs that yield one [`TlsSettings`] per listener port of a range: the mTLS CA is loaded
+/// once and shared across every port, and each port's certificate/key pair is checked (the first at
+/// [`Self::new`], every later one re-read and re-validated in [`Self::next_settings`]), so a mismatched or
+/// vanished pair is a named start-up error instead of rustls's own panic in `build()`.
 pub struct PreparedTlsSettings<'a> {
     cert_path: &'a str,
     key_path: &'a str,
@@ -117,16 +119,10 @@ impl<'a> PreparedTlsSettings<'a> {
         if let Some(first) = self.first.take() {
             return Ok(first);
         }
-        let mut settings =
-            TlsSettings::intermediate(self.cert_path, self.key_path).map_err(|e| {
-                anyhow::anyhow!(
-                    "failed to load TLS certificate from {}: {e}",
-                    self.cert_path
-                )
-            })?;
-        if self.enable_h2 {
-            settings.enable_h2();
-        }
+        // Every port after the first runs the same checks the first one ran: the files are read and the pair
+        // validated again, so a pair that does not match (or a file that vanished since the first port) is a
+        // named start-up error here instead of rustls's own panic in `build()`.
+        let mut settings = make_tls_settings(self.cert_path, self.key_path, self.enable_h2)?;
         if let Some(verifier) = &self.verifier {
             settings.set_client_cert_verifier(Arc::clone(verifier));
         }
@@ -240,6 +236,36 @@ mod tests {
                 .to_string();
             assert!(err.contains(named), "the error must name {named}: {err}");
         }
+    }
+
+    /// Every port of a range gets the first port's checks: a pair that stops matching between two ports of the
+    /// same range is a named error, not rustls's panic in `build()`.
+    #[test]
+    fn prepared_tls_settings_revalidate_every_port() {
+        use super::PreparedTlsSettings;
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = generate_self_signed();
+        let cert_path = dir.path().join("cert.pem").to_str().unwrap().to_string();
+        let key_path = dir.path().join("key.pem").to_str().unwrap().to_string();
+        std::fs::write(&cert_path, cert).unwrap();
+        std::fs::write(&key_path, key).unwrap();
+        let mut prepared = PreparedTlsSettings::new(&cert_path, &key_path, false, None).unwrap();
+        assert!(prepared.next_settings().is_ok());
+        assert!(
+            prepared.next_settings().is_ok(),
+            "a second port of the same pair must build"
+        );
+        // The key of another pair: each file is valid alone, the pair is not — refused with the same named
+        // error the first port gets.
+        std::fs::write(&key_path, generate_self_signed().1).unwrap();
+        let err = prepared
+            .next_settings()
+            .err()
+            .expect("a mismatched pair must be refused");
+        assert!(
+            err.to_string().contains("cannot be used together"),
+            "the error must name the mismatch: {err}"
+        );
     }
 
     #[test]
