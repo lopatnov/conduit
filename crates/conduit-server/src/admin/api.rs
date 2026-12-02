@@ -10,7 +10,8 @@ use pingora_core::services::background::BackgroundService;
 use serde_json::{json, Value};
 
 use super::cold_keys::{
-    acme_by_host, https_client_auth_by_port, proxy_protocol_by_port, tcp_by_port, tcp_tls_by_port,
+    acme_by_host, https_client_auth_by_port, proxy_protocol_by_port, tcp_by_port,
+    tcp_group_by_port, tcp_tls_by_port,
 };
 use crate::config;
 use crate::config::schema::LoggingConfig;
@@ -461,15 +462,19 @@ pub(crate) fn detect_cold_changes_in(
     }
 
     // TCP sites: the services are registered once, at start, with their `tcp` block, so adding, removing or changing
-    // one (its targets, limits or timeouts) would silently keep the old behaviour until a restart (issue #757).
+    // one (its targets, limits or timeouts) would silently keep the old behaviour until a restart (issue #757). The
+    // service group rides along: folding sites into a range (or the other way) with identical blocks keeps every
+    // port's block, yet the running services — each with its own limits — no longer match the config.
     let old_t = tcp_by_port(old);
     let new_t = tcp_by_port(new);
+    let old_g = tcp_group_by_port(old);
+    let new_g = tcp_group_by_port(new);
     for port in old_t
         .keys()
         .chain(new_t.keys())
         .collect::<std::collections::BTreeSet<_>>()
     {
-        if old_t.get(port) != new_t.get(port) {
+        if old_t.get(port) != new_t.get(port) || old_g.get(port) != new_g.get(port) {
             cold.push(format!("sites[port {port}].tcp"));
         }
     }
@@ -651,6 +656,26 @@ mod tests {
         ] {
             assert_eq!(detect_cold_changes_in(&old, &new, None), one);
         }
+    }
+
+    #[test]
+    fn merging_or_splitting_tcp_sites_is_cold() {
+        // One TCP service is registered per site, with its own limits: folding two sites into a range (or cutting a
+        // range into sites) with the very same block still moves a port into another service, so it is cold even
+        // though every port's `tcp` block is identical before and after. Port 5000 keeps the group its first port
+        // names on both sides; port 5001 is the one that changes service.
+        let block = r#","tcp":{"targets":["db:3306"],"maxConnections":10}"#;
+        let range = cfg(&format!(
+            r#"{{"sites":[{{"port":"5000-5001"{block}}},{{"port":8080}}]}}"#
+        ));
+        let split = cfg(&format!(
+            r#"{{"sites":[{{"port":5000{block}}},{{"port":5001{block}}},{{"port":8080}}]}}"#
+        ));
+        assert!(detect_cold_changes_in(&range, &range, None).is_empty());
+        assert!(detect_cold_changes_in(&split, &split, None).is_empty());
+        let one = vec!["sites[port 5001].tcp".to_string()];
+        assert_eq!(detect_cold_changes_in(&split, &range, None), one);
+        assert_eq!(detect_cold_changes_in(&range, &split, None), one);
     }
 
     #[test]

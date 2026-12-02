@@ -20,6 +20,28 @@ pub(super) fn tcp_by_port(
     out
 }
 
+/// The first port of the claim that owns every TCP port: the ports of one site share a group. One TCP service is
+/// registered per site, with its own limits, so folding two sites into a range — or cutting a range into sites —
+/// with identical blocks moves a port between services, which the per-port block comparison alone cannot see.
+/// Growing or shrinking one site's range keeps the group of every kept port (the first port of the claim does not
+/// move), so growth stays reported on its added and removed ports only.
+pub(super) fn tcp_group_by_port(
+    cfg: &crate::config::schema::AppConfig,
+) -> std::collections::BTreeMap<u16, u16> {
+    let mut out = std::collections::BTreeMap::new();
+    for site in &cfg.sites {
+        if site.tcp.is_some() {
+            let claim = site
+                .port
+                .unwrap_or_else(|| crate::config::schema::SitePort::single(80));
+            for p in claim.ports() {
+                out.entry(p).or_insert(claim.first());
+            }
+        }
+    }
+    out
+}
+
 /// The `tls.clientAuth` rules that can decide an HTTP listener's client-certificate rule, by port, in config order: those
 /// of the HTTP sites on the port with `acme` and of the first one with a complete manual cert and key. The listener takes
 /// the rule of the first site that has a certificate when it is built (`classify_site_port` in `listeners.rs`); a manual
