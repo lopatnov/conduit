@@ -18,6 +18,14 @@ use criterion::{criterion_group, criterion_main, Criterion};
 use http::{Method, StatusCode, Uri};
 use std::hint::black_box;
 
+// This benchmark compares owned `String`s against borrowed `&str`s — allocator work — so it runs on the allocator
+// the default build ships (mimalloc secure, a package default feature, which `cargo bench` keeps on). A build with
+// `--no-default-features` runs it on the system allocator, which is how the allocators themselves are compared (see
+// `docs/building.md`, the Allocator section, and `scripts/allocator-check.sh` for the binaries).
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[allow(clippy::type_complexity)]
 fn before_88(
     method: &Method,

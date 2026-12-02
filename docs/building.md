@@ -182,7 +182,10 @@ cost of a request. The `conduit` binary uses **mimalloc in its `secure` mode** b
 `default` and in every bundle): guard pages around allocator metadata, encoded free lists, randomised allocation addresses and double-free detection, which make
 a heap overflow or a use-after-free much harder to turn into code execution. That matters because the process also holds
 C libraries (`aws-lc`, `wasmtime`, `rhai`'s dependencies) and some `unsafe`. Two other choices exist, and each applies to
-the binary only: a program that embeds the `conduit` library keeps its own allocator.
+the binary only: a program that embeds the `conduit` library keeps its own allocator. The benchmark
+(`benches/logging_phase_labels.rs`, which measures owned `String`s against borrowed `&str`s) and the integration-test
+binaries of the root package run on mimalloc too, so they measure and are exercised by what ships; a build with
+`--no-default-features` puts them back on the system allocator.
 
 ```bash
 cargo build --release                                        # mimalloc, secure mode (default)

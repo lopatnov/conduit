@@ -6,6 +6,14 @@
 // upstream_health.rs), `rewrite_config`/`reload` (security.rs, hot_reload.rs).
 #![allow(dead_code)]
 
+// Every integration-test binary runs on the allocator the shipped binary uses (mimalloc secure, a package default
+// feature): the tests drive the real `conduit` process, and the driver allocates the same way (config parsing,
+// buffers), so secure mode's double-free detection sees the test code as well. A `--no-default-features` test build
+// keeps the system allocator, matching the binary it builds.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};

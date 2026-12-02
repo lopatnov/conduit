@@ -46,6 +46,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **The benchmark and the integration tests run on mimalloc too.** The one bench measures owned `String`s against
+  borrowed `&str`s — allocator work — so it now measures what ships (mimalloc secure, a default feature that
+  `cargo bench` keeps on), and every integration-test binary of the root package runs the same allocator the
+  `conduit` binary does, putting its secure mode in front of the test code. A `--no-default-features` build puts
+  both back on the system allocator. The binary-only rule for embedders is untouched.
 - **Port ranges on `tcp` sites** (#757, item 4 of 5): `port: "5000-5010"` (a string; a plain number stays a number) opens
   every port of the range as its own listening socket, all endpoints of one service, so `maxConnections` and
   `maxConnectionsPerIp` count the whole site, not each port. A range holds at most 1024 ports, must not include 0, is
