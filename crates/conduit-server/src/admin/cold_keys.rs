@@ -23,8 +23,8 @@ pub(super) fn tcp_by_port(
 /// The first port of the claim that owns every TCP port: the ports of one site share a group. One TCP service is
 /// registered per site, with its own limits, so folding two sites into a range — or cutting a range into sites —
 /// with identical blocks moves a port between services, which the per-port block comparison alone cannot see.
-/// Growing or shrinking one site's range keeps the group of every kept port (the first port of the claim does not
-/// move), so growth stays reported on its added and removed ports only.
+/// Whether a port whose group key changed really moved is `tcp_group_changed`'s call: an edited range (grown or
+/// shrunk into ports nothing else claims) changes this map for every kept port without moving any of them.
 pub(super) fn tcp_group_by_port(
     cfg: &crate::config::schema::AppConfig,
 ) -> std::collections::BTreeMap<u16, u16> {
@@ -40,6 +40,69 @@ pub(super) fn tcp_group_by_port(
         }
     }
     out
+}
+
+/// The claim that owns every TCP port, by port: `port -> the whole `SitePort` (a range or a single port) of the
+/// site that claims it` (the first site wins for a repeated port). `tcp_group_changed` compares the two claims
+/// of a port to tell a range that was merely edited from ports that moved between services.
+pub(super) fn tcp_claim_by_port(
+    cfg: &crate::config::schema::AppConfig,
+) -> std::collections::BTreeMap<u16, crate::config::schema::SitePort> {
+    let mut out = std::collections::BTreeMap::<u16, crate::config::schema::SitePort>::new();
+    for site in &cfg.sites {
+        if site.tcp.is_some() {
+            let claim = site
+                .port
+                .unwrap_or_else(|| crate::config::schema::SitePort::single(80));
+            for p in claim.ports() {
+                out.entry(p).or_insert(claim);
+            }
+        }
+    }
+    out
+}
+
+/// `true` when reloading makes `port` belong to another TCP service than it does now.
+///
+/// Editing a range — growing or shrinking it into ports nothing else claims — moves no port between services:
+/// the kept ports keep their service, and the added ones are new listeners a restart must build anyway. Ports
+/// do move when sites are folded into a range or a range is cut into sites, and when a vanished site's ports
+/// are kept by another: the port's other config side claims it for a different service, which changes the
+/// admission (`maxConnections` counts the whole service) the port lives under.
+pub(super) fn tcp_group_changed(
+    old_group: &std::collections::BTreeMap<u16, u16>,
+    old_claims: &std::collections::BTreeMap<u16, crate::config::schema::SitePort>,
+    new_group: &std::collections::BTreeMap<u16, u16>,
+    new_claims: &std::collections::BTreeMap<u16, crate::config::schema::SitePort>,
+    port: u16,
+) -> bool {
+    let old_claim = old_claims.get(&port).copied();
+    let new_claim = new_claims.get(&port).copied();
+    if old_claim == new_claim {
+        return false;
+    }
+    // A port one config does not claim (it is new, or it was dropped) sits with the service of the claim that
+    // overlaps its other side: the same site with an edited range. Without this, a pure growth would be read
+    // as if every port of the range had moved into a brand-new service.
+    let old_claim = old_claim.or_else(|| {
+        let new = new_claim?;
+        old_claims.values().find(|o| o.overlaps(new)).copied()
+    });
+    let new_claim = new_claim.or_else(|| {
+        let old = old_claim?;
+        new_claims.values().find(|n| n.overlaps(old)).copied()
+    });
+    // Ports the service's claim gains or loses across the reload; one the other config gives to any service
+    // changed hands.
+    let mut gained = new_claim
+        .into_iter()
+        .flat_map(|n| n.ports())
+        .filter(|p| !old_claim.is_some_and(|o| o.contains(*p)));
+    let mut lost = old_claim
+        .into_iter()
+        .flat_map(|o| o.ports())
+        .filter(|p| !new_claim.is_some_and(|n| n.contains(*p)));
+    gained.any(|p| old_group.contains_key(&p)) || lost.any(|p| new_group.contains_key(&p))
 }
 
 /// The `tls.clientAuth` rules that can decide an HTTP listener's client-certificate rule, by port, in config order: those

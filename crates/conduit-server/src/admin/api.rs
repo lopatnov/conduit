@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use super::cold_keys::{
     acme_by_host, https_client_auth_by_port, proxy_protocol_by_port, tcp_by_port,
-    tcp_group_by_port, tcp_tls_by_port,
+    tcp_claim_by_port, tcp_group_by_port, tcp_group_changed, tcp_tls_by_port,
 };
 use crate::config;
 use crate::config::schema::LoggingConfig;
@@ -464,17 +464,23 @@ pub(crate) fn detect_cold_changes_in(
     // TCP sites: the services are registered once, at start, with their `tcp` block, so adding, removing or changing
     // one (its targets, limits or timeouts) would silently keep the old behaviour until a restart (issue #757). The
     // service group rides along: folding sites into a range (or the other way) with identical blocks keeps every
-    // port's block, yet the running services — each with its own limits — no longer match the config.
+    // port's block, yet the running services — each with its own limits — no longer match the config. A range
+    // merely grown or shrunk into ports nothing else claims moves no port between services, so only its added and
+    // removed ports are reported.
     let old_t = tcp_by_port(old);
     let new_t = tcp_by_port(new);
     let old_g = tcp_group_by_port(old);
     let new_g = tcp_group_by_port(new);
+    let old_c = tcp_claim_by_port(old);
+    let new_c = tcp_claim_by_port(new);
     for port in old_t
         .keys()
         .chain(new_t.keys())
         .collect::<std::collections::BTreeSet<_>>()
     {
-        if old_t.get(port) != new_t.get(port) || old_g.get(port) != new_g.get(port) {
+        if old_t.get(port) != new_t.get(port)
+            || tcp_group_changed(&old_g, &old_c, &new_g, &new_c, *port)
+        {
             cold.push(format!("sites[port {port}].tcp"));
         }
     }
@@ -662,8 +668,8 @@ mod tests {
     fn merging_or_splitting_tcp_sites_is_cold() {
         // One TCP service is registered per site, with its own limits: folding two sites into a range (or cutting a
         // range into sites) with the very same block still moves a port into another service, so it is cold even
-        // though every port's `tcp` block is identical before and after. Port 5000 keeps the group its first port
-        // names on both sides; port 5001 is the one that changes service.
+        // though every port's `tcp` block is identical before and after. Both ports are reported: 5000's service
+        // takes over 5001's admission, and 5001 changes service.
         let block = r#","tcp":{"targets":["db:3306"],"maxConnections":10}"#;
         let range = cfg(&format!(
             r#"{{"sites":[{{"port":"5000-5001"{block}}},{{"port":8080}}]}}"#
@@ -673,9 +679,62 @@ mod tests {
         ));
         assert!(detect_cold_changes_in(&range, &range, None).is_empty());
         assert!(detect_cold_changes_in(&split, &split, None).is_empty());
-        let one = vec!["sites[port 5001].tcp".to_string()];
-        assert_eq!(detect_cold_changes_in(&split, &range, None), one);
-        assert_eq!(detect_cold_changes_in(&range, &split, None), one);
+        let both = vec![
+            "sites[port 5000].tcp".to_string(),
+            "sites[port 5001].tcp".to_string(),
+        ];
+        assert_eq!(detect_cold_changes_in(&split, &range, None), both);
+        assert_eq!(detect_cold_changes_in(&range, &split, None), both);
+    }
+
+    #[test]
+    fn a_range_grown_into_free_ports_is_cold_only_on_the_added_ones() {
+        // Growing the range leftwards changes the group key of every kept port, but no port moves between
+        // services: only the added port — a new listener a restart must build — is cold.
+        let old = cfg(r#"{"sites":[{"port":"5000-5010","tcp":{"targets":["db:3306"]}}]}"#);
+        let new = cfg(r#"{"sites":[{"port":"4999-5010","tcp":{"targets":["db:3306"]}}]}"#);
+        let cold = detect_cold_changes(&old, &new);
+        assert!(
+            cold.iter().any(|f| f.contains("sites[port 4999].tcp")),
+            "the added port must be cold: {cold:?}"
+        );
+        assert!(
+            !cold.iter().any(|f| f.contains("sites[port 5000].tcp")
+                || f.contains("sites[port 5005].tcp")
+                || f.contains("sites[port 5010].tcp")),
+            "the kept ports must not be reported: {cold:?}"
+        );
+    }
+
+    #[test]
+    fn a_range_shrunk_into_free_ports_is_cold_only_on_the_removed_ones() {
+        let old = cfg(r#"{"sites":[{"port":"5000-5010","tcp":{"targets":["db:3306"]}}]}"#);
+        let new = cfg(r#"{"sites":[{"port":"5000-5008","tcp":{"targets":["db:3306"]}}]}"#);
+        let cold = detect_cold_changes(&old, &new);
+        assert!(
+            cold.iter().any(|f| f.contains("sites[port 5009].tcp")),
+            "the removed ports must be cold: {cold:?}"
+        );
+        assert!(
+            !cold.iter().any(|f| f.contains("sites[port 5000].tcp")),
+            "the kept ports must not be reported: {cold:?}"
+        );
+    }
+
+    #[test]
+    fn a_vanished_sites_ports_kept_by_another_site_are_cold() {
+        // Site 5000 vanishes and 5001-5002 grows over its port: the surviving service's admission now covers 5000
+        // too, which no reload can rebuild — a restart is required even though every block is identical.
+        let block = r#","tcp":{"targets":["db:3306"],"maxConnections":10}"#;
+        let old = cfg(&format!(
+            r#"{{"sites":[{{"port":5000{block}}},{{"port":"5001-5002"{block}}}]}}"#
+        ));
+        let new = cfg(&format!(r#"{{"sites":[{{"port":"5000-5002"{block}}}]}}"#));
+        let cold = detect_cold_changes_in(&old, &new, None);
+        assert!(
+            cold.iter().any(|f| f.starts_with("sites[port ")),
+            "absorbing a vanished site's ports changes the services: {cold:?}"
+        );
     }
 
     #[test]
