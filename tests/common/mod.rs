@@ -318,8 +318,8 @@ fn requires_raw_tcp(config: &serde_json::Value, port: u16) -> bool {
             // a number: the site's one port
             Some(p) if p.is_u64() => p.as_u64() == Some(u64::from(port)),
             // a range ("5000-5010"): the site listens on every port inside it
-            Some(p) if p.is_string() => p.as_str().map_or(false, |text| {
-                text.split_once('-').map_or(false, |(first, last)| {
+            Some(p) if p.is_string() => p.as_str().is_some_and(|text| {
+                text.split_once('-').is_some_and(|(first, last)| {
                     let (first, last) = (first.trim().parse::<u16>(), last.trim().parse::<u16>());
                     match (first, last) {
                         (Ok(first), Ok(last)) => (first..=last).contains(&port),
