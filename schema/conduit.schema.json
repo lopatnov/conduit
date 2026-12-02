@@ -57,7 +57,7 @@
       "properties": {
         "$schema": { "type": "string", "description": "Editor hint; ignored by Conduit." },
         "host": { "type": "string", "description": "Virtual host name. '*' matches any host. With tls.acme it must be a plain DNS name, because the certificate and key files are named after it." },
-        "port": { "description": "The port the site listens on: one port, or (on a tcp site) a range of them such as \"5000-5010\". A range holds at most 1024 ports, must not include 0, and is a restart-only change.", "oneOf": [ { "type": "integer", "minimum": 0, "maximum": 65535 }, { "type": "string", "pattern": "^[0-9]{1,5}$" }, { "type": "string", "pattern": "^[1-9][0-9]{0,4}-[1-9][0-9]{0,4}$" } ] },
+        "port": { "description": "The port the site listens on: one port, or (on a tcp site) a range of them such as \"5000-5010\". A range holds at most 1024 ports, must not include 0, and is a restart-only change.", "oneOf": [ { "type": "integer", "minimum": 0, "maximum": 65535 }, { "type": "string", "pattern": "^(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4})$" }, { "type": "string", "pattern": "^((6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})-(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))$" } ] },
         "tls":  { "$ref": "#/$defs/TlsConfig" },
         "http2": {
           "type": "object",
