@@ -108,11 +108,12 @@ impl FromStr for SitePort {
         let err =
             || "a port is a number (0-65535), or a range of them like \"5000-5010\"".to_owned();
         let number = |t: &str| {
-            let trimmed = t.trim();
-            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            // No trimming: the JSON schema (`conduit.schema.json`) accepts digit runs only, and the runtime
+            // refuses what the schema refuses — `port: " 8080 "` is a mistake, not a port.
+            if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(err());
             }
-            trimmed.parse::<u16>().map_err(|_| err())
+            t.parse::<u16>().map_err(|_| err())
         };
         match s.split_once('-') {
             Some((first, last)) => Ok(Self::range(number(first)?, number(last)?)),
@@ -203,6 +204,9 @@ mod tests {
             "-1",
             r#""+8080""#,
             r#""5000-+5010""#,
+            r#"" 8080""#,
+            r#""8080 ""#,
+            r#""5000 - 5010""#,
             "1.5",
             "true",
         ] {
