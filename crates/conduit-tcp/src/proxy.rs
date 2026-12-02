@@ -35,6 +35,7 @@
 //! order from the one picked, and a target that just failed is left out of the pick for [`DOWN_FOR`] so that a dead
 //! one does not cost a connect timeout per connection (#725; nginx `proxy_next_upstream` + `fail_timeout`).
 
+use std::borrow::Cow;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -61,14 +62,30 @@ const DOWN_FOR: Duration = Duration::from_secs(5);
 /// `proxy_timeout` is 10 minutes). Without any, a client that goes away without closing holds a slot for ever.
 const DEFAULT_IDLE_SECS: u64 = 3600;
 
+/// One upstream target: parsed once, when the proxy is built (a connection must not re-read the form).
+struct TargetSpec {
+    /// The target as written, which the log lines name.
+    raw: String,
+    kind: TargetKind,
+}
+
+enum TargetKind {
+    /// `host:port` — connect to the text as it is written. An unparsable text is kept verbatim too: a validated
+    /// config never holds one (`validate_tcp` refuses what would not work), and refusing to connect at all would
+    /// turn a typo noticed in the logs into a site that serves nothing.
+    Verbatim,
+    /// A bare host on a port-range site: connect to `{host}:{the port the client connected to}`.
+    BareHost,
+}
+
 /// Raw TCP proxy application.
 ///
 /// Implements [`ServerApp`] so it can be registered directly with a Pingora
 /// `listening::Service`.  Each connection is handled in a dedicated tokio task
 /// spawned by Pingora.
 pub struct TcpProxy {
-    /// Upstream host:port addresses.
-    targets: Vec<String>,
+    /// Upstream targets.
+    targets: Vec<TargetSpec>,
     /// Round-robin cursor.
     counter: AtomicUsize,
     /// Whether to use random selection instead of round-robin.
@@ -112,7 +129,17 @@ impl TcpProxy {
             .unwrap_or(false);
         let connect_timeout = Duration::from_millis(cfg.connect_timeout_ms.unwrap_or(5_000));
         Self {
-            targets: cfg.targets.clone(),
+            targets: cfg
+                .targets
+                .iter()
+                .map(|raw| TargetSpec {
+                    kind: match Target::parse(raw) {
+                        Some(parsed) if parsed.is_bare_host() => TargetKind::BareHost,
+                        _ => TargetKind::Verbatim,
+                    },
+                    raw: raw.clone(),
+                })
+                .collect(),
             counter: AtomicUsize::new(0),
             random,
             connect_timeout,
@@ -175,22 +202,28 @@ impl TcpProxy {
     /// Connect to the first target that answers, marking each one that does not as down. `client_port` is the port the
     /// client connected to: a target written as a bare host (a port-range site) is reached on it. The mark is per target,
     /// not per port, so one dead port on a host sends the next connections for any port of it to the other targets first.
-    async fn connect_any(&self, client_port: Option<u16>) -> Option<(TcpStream, String)> {
+    /// The targets were parsed when the proxy was built; a `host:port` connect borrows its address, and only a bare
+    /// host completes a string per connection (its port varies).
+    async fn connect_any(&self, client_port: Option<u16>) -> Option<(TcpStream, Cow<'_, str>)> {
         for idx in self.try_order() {
-            let raw = self.targets[idx].as_str();
-            let target = match Target::parse(raw) {
-                Some(parsed) => match parsed.address(client_port) {
-                    Some(address) => address.into_owned(),
+            let spec = &self.targets[idx];
+            let target = match spec.kind {
+                TargetKind::Verbatim => Cow::Borrowed(spec.raw.as_str()),
+                TargetKind::BareHost => match client_port {
+                    Some(port) => Cow::Owned(format!("{}:{port}", spec.raw)),
                     None => {
-                        tracing::warn!(target = raw, "TCP proxy: a target without a port needs the port the client connected to, which is unknown");
+                        tracing::warn!(
+                            target = %spec.raw,
+                            "TCP proxy: a target without a port needs the port the client connected to, which is unknown"
+                        );
                         continue;
                     }
                 },
-                None => raw.to_owned(),
             };
-            let target = target.as_str();
-            match tokio::time::timeout(self.connect_timeout, TcpStream::connect(target)).await {
-                Ok(Ok(stream)) => return Some((stream, target.to_owned())),
+            match tokio::time::timeout(self.connect_timeout, TcpStream::connect(target.as_ref()))
+                .await
+            {
+                Ok(Ok(stream)) => return Some((stream, target)),
                 Ok(Err(e)) => tracing::warn!(target, "TCP proxy: upstream connect error: {e}"),
                 Err(_) => tracing::warn!(
                     target,
