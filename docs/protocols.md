@@ -107,8 +107,10 @@ sites:
 
 - `port: "A-B"` opens **every port of the range**, each as its own listening socket (one file descriptor per port). The
   range holds at most 1024 ports and must not include 0; a range on a site without `tcp` is refused. Every port of the
-  range is one site with one proxy, so `maxConnections` and `maxConnectionsPerIp` count the whole range, not each port,
-  and one failed bind fails the start-up naming the port. A change of `port` needs a restart.
+  range is one site with one proxy, so `maxConnections` and `maxConnectionsPerIp` count the whole range, not each port.
+  A bind error fails the start-up naming the port; a port that is merely in use is warned about every second (naming it)
+  and retried for about half a minute — the site serves the ports it has bound, and the busy one, and every port after
+  it, join when it frees. A change of `port` needs a restart.
 - A target written **with** a port (`db:3306`) is always reached on that port. A target written as a bare host
   (`db`, `10.0.0.5`, `[::1]`) is reached on **the port the client connected to** — that is what lets one site stand in
   front of a backend that uses the same numbers (an FTP server's passive range, game-server ports) without writing the
@@ -116,8 +118,8 @@ sites:
 - Overlapping ports are refused at validation: a range against another range or single port of a `tcp` site, an HTTP site
   on a port inside a range, and the Admin API port or a `httpRedirectPort` inside a range.
 
-Shown by `tests/tcp_port_ranges.rs` (real server: every port of a range answers, one failed bind fails the start,
-validation refusals) and `scripts/e2e/tcp-port-ranges.sh` (a backend container listening on the same numbers as the
+Shown by `tests/tcp_port_ranges.rs` (real server: every port of a range answers, validation refusals) and
+`scripts/e2e/tcp-port-ranges.sh` (a backend container listening on the same numbers as the
 Conduit container's range, so a bare-host target is reached on the port the client connected to).
 
 ## Server-Sent Events (SSE)

@@ -4194,8 +4194,11 @@ sites:
 
 > **Port ranges:** on a `tcp` site, `port` may be a string range (`port: "5000-5010"`). Every port of the range
 > (at most 1024, never 0) is opened as its own listening socket — one file descriptor per port — and they all share one
-> proxy, so `maxConnections` and `maxConnectionsPerIp` count the whole site, not each port. One failed bind fails the
-> start-up naming the port. A `port` change needs a restart. On such a site a `targets` entry may be a **bare host**
+> proxy, so `maxConnections` and `maxConnectionsPerIp` count the whole site, not each port. A bind error fails the
+> start-up naming the port; a port that is merely in use (another process holds it) is warned about every second, naming
+> it, and retried for about half a minute — the site serves the ports it has bound, the busy one and every port after it
+> join when it frees, and the start-up fails if it does not. A `port` change needs a restart. On such a site a `targets`
+> entry may be a **bare host**
 > (`"db"`, `"10.0.0.5"`, `"[::1]"`, no port): it is reached on the port the client connected to, which suits a backend
 > that uses the same numbers (an FTP passive range, game-server ports); a target with a port is always reached on it, and
 > a bare host on a single-port site is refused. Overlapping ports (two `tcp` sites, an HTTP site, the Admin API port or a

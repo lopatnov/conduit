@@ -55,7 +55,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   every port of the range as its own listening socket, all endpoints of one service, so `maxConnections` and
   `maxConnectionsPerIp` count the whole site, not each port. A range holds at most 1024 ports, must not include 0, is
   refused on a site without `tcp`, and overlaps with another site's port, the Admin API port or a `httpRedirectPort` are
-  validation errors. One failed bind fails the start-up naming the port. A changed `port` is a cold change (restart). On a
+  validation errors. A bind error fails the start-up naming the port; a port that is already in use is warned about
+  every second, naming it, and retried for about half a minute before the start-up fails, the ports already bound
+  serving meanwhile. A changed `port` is a cold change (restart). On a
   range site a `tcp.targets` entry may be a bare host (`"db"`, `"10.0.0.5"`, `"[::1]"`): the upstream is reached on the
   port the client connected to (HAProxy's rule), which suits a backend that uses the same numbers (an FTP passive range,
   game-server ports); on a single-port site it stays the error it was. Tests: `tests/tcp_port_ranges.rs` (real server) and
