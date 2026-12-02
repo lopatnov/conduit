@@ -224,9 +224,11 @@ impl TcpProxy {
                 .await
             {
                 Ok(Ok(stream)) => return Some((stream, target)),
-                Ok(Err(e)) => tracing::warn!(target, "TCP proxy: upstream connect error: {e}"),
+                Ok(Err(e)) => {
+                    tracing::warn!(target = %target, "TCP proxy: upstream connect error: {e}")
+                }
                 Err(_) => tracing::warn!(
-                    target,
+                    target = %target,
                     timeout_ms = self.connect_timeout.as_millis(),
                     "TCP proxy: upstream connect timed out"
                 ),
@@ -364,7 +366,7 @@ impl TcpProxy {
         if self.targets.is_empty() {
             return None;
         }
-        Some(&self.targets[self.pick_index()])
+        Some(self.targets[self.pick_index()].raw.as_str())
     }
 }
 
@@ -430,6 +432,7 @@ impl ServerApp for TcpProxy {
             tracing::warn!("TCP proxy: no upstream target could be reached");
             return None;
         };
+        let target = &*target;
 
         tracing::debug!(target, "TCP proxy: relaying connection");
 
