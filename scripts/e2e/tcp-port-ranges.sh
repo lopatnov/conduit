@@ -3,10 +3,9 @@
 #
 #   scripts/e2e/tcp-port-ranges.sh BINARY      (or through run.sh)
 #
-# One line-echo server (answers every line with its own listening port in front of it) behind one Conduit TCP
-# site on the range 9300-9302 with a bare-host target, so every port of the range is reached on the port the
-# client connected to. A second backend (on 9310) with a fixed-port target shows a target with its own port
-# does not follow the client. Needs `--features tcp` in the binary.
+# An echo server on every port of the range (answers every line with its own listening port in front of it) behind
+# one Conduit TCP site on the range 9300-9302 with a bare-host target, so every port of the range is reached on the
+# port the client connected to. Needs `--features tcp` in the binary.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib.sh
@@ -18,10 +17,11 @@ e2e_build_client
 e2e_network
 
 # The backend answers with the local port of the accepted connection, so a client can tell which of the
-# backend's ports it reached.
+# backend's ports it reached; it listens on every port of the range, which a bare-host target needs.
 docker run -d --name "conduit-e2e-tcprange-echo-$E2E_ID" --network "$NET" --ip 192.0.2.32 --network-alias range.test \
   conduit-e2e-client python3 -c '
 import socketserver
+import threading
 class H(socketserver.BaseRequestHandler):
     def handle(self):
         self.request.sendall(f"port {self.request.getsockname()[1]}\n".encode())
@@ -33,7 +33,9 @@ class H(socketserver.BaseRequestHandler):
 class S(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
-S(("0.0.0.0", 9300), H).serve_forever()
+for port in (9300, 9301, 9302):
+    threading.Thread(target=S(("0.0.0.0", port), H).serve_forever, daemon=True).start()
+threading.Event().wait()
 ' >/dev/null
 E2E_WHO="${E2E_WHO:-} conduit-e2e-tcprange-echo-$E2E_ID"
 

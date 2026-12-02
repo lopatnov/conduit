@@ -154,10 +154,35 @@ fn the_site_cap_counts_the_whole_range() {
 
     // two held connections, one per port, fill the site
     std::thread::sleep(Duration::from_millis(300)); // let the readiness probe's connection close and free its slot
-    let held: Vec<TcpStream> = [first, first + 1]
+    let mut held: Vec<TcpStream> = [first, first + 1]
         .iter()
         .map(|p| TcpStream::connect(("127.0.0.1", *p)).expect("a connection under the cap"))
         .collect();
+    // A connect completes before the proxy admits the connection behind it, so admission is proven here: each held
+    // socket carries one line through to the echo backend. Without this a refused connection could be admitted first
+    // and take a slot, failing the refusals below.
+    for (i, stream) in held.iter_mut().enumerate() {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("read timeout");
+        stream
+            .write_all(b"hi\n")
+            .expect("write on a held connection");
+        let mut got = Vec::new();
+        let mut byte = [0u8; 1];
+        while got.last() != Some(&b'\n') {
+            match stream.read(&mut byte) {
+                Ok(0) => panic!("held connection {i} was closed before the refusal checks"),
+                Ok(_) => got.push(byte[0]),
+                Err(e) => panic!("held connection {i} was not admitted: {e}"),
+            }
+        }
+        assert_eq!(
+            String::from_utf8_lossy(&got),
+            "echo: hi\n",
+            "held connection {i} was admitted and answered"
+        );
+    }
 
     // the third — on either port — is closed at once
     let refused = exchange(first);
