@@ -68,8 +68,15 @@ fn spawn_echo() -> u16 {
 
 /// Send `hi\n` to `port` and read what comes back until the line ends.
 fn exchange(port: u16) -> std::io::Result<String> {
-    let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+    let stream = TcpStream::connect(("127.0.0.1", port))?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    exchange_on(&stream)
+}
+
+/// Send `hi\n` through an open connection and read what comes back until the line ends. A closed or refused
+/// connection is not an error here — an empty line comes back — so a caller can tell a refusal from a reply.
+fn exchange_on(stream: &TcpStream) -> std::io::Result<String> {
+    let mut stream = stream;
     stream.write_all(b"hi\n")?;
     let mut out = Vec::new();
     let mut byte = [0u8; 1];
@@ -80,6 +87,25 @@ fn exchange(port: u16) -> std::io::Result<String> {
         out.push(byte[0]);
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// A held connection proven admitted: one line through to the echo backend, `echo: hi` back. The readiness probe
+/// of [`common::TestServer`] opens a connection of its own, which may still hold a cap slot when the test starts
+/// (its EOF is processed after the accept loop has taken the next connections from the backlog), so an early
+/// attempt can be refused for a moment; the caller retries until the slot is free and the connection is in.
+fn admitted(port: u16) -> TcpStream {
+    for _ in 0..25 {
+        let stream = TcpStream::connect(("127.0.0.1", port)).expect("connect under the cap");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("read timeout");
+        if exchange_on(&stream).ok().as_deref() == Some("echo: hi\n") {
+            return stream;
+        }
+        drop(stream);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    panic!("no connection on {port} was admitted within the retries");
 }
 
 /// A refusal is the server closing the connection before any reply: an empty read (EOF), a reset or a broken
@@ -152,39 +178,11 @@ fn the_site_cap_counts_the_whole_range() {
         }),
     );
 
-    // two held connections, one per port, fill the site
-    std::thread::sleep(Duration::from_millis(300)); // let the readiness probe's connection close and free its slot
-    let mut held: Vec<TcpStream> = [first, first + 1]
-        .iter()
-        .map(|p| TcpStream::connect(("127.0.0.1", *p)).expect("a connection under the cap"))
-        .collect();
-    // A connect completes before the proxy admits the connection behind it, so admission is proven here: each held
-    // socket carries one line through to the echo backend. Without this a refused connection could be admitted first
-    // and take a slot, failing the refusals below.
-    for (i, stream) in held.iter_mut().enumerate() {
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .expect("read timeout");
-        stream
-            .write_all(b"hi\n")
-            .expect("write on a held connection");
-        let mut got = Vec::new();
-        let mut byte = [0u8; 1];
-        while got.last() != Some(&b'\n') {
-            match stream.read(&mut byte) {
-                Ok(0) => panic!("held connection {i} was closed before the refusal checks"),
-                Ok(_) => got.push(byte[0]),
-                Err(e) => panic!("held connection {i} was not admitted: {e}"),
-            }
-        }
-        assert_eq!(
-            String::from_utf8_lossy(&got),
-            "echo: hi\n",
-            "held connection {i} was admitted and answered"
-        );
-    }
+    // two held connections, one per port, fill the site. `admitted` retries past the readiness probe's slot, so
+    // when both are in, the cap of 2 is provably held by connections of this test — and nothing else can get in.
+    let held: Vec<TcpStream> = [first, first + 1].iter().map(|p| admitted(*p)).collect();
 
-    // the third — on either port — is closed at once
+    // the third and the fourth — on either port — are closed at once
     let refused = exchange(first);
     assert_refused(&refused, "maxConnections 2: the third connection");
     let refused = exchange(first + 1);
