@@ -307,6 +307,11 @@ pub(super) fn validate_global(config: &AppConfig, errors: &mut Vec<ValidationErr
 /// A `tcp` site binds its ports before the Admin API binds its own: a range that contains the admin
 /// port would make the start-up fail (or, reordered, steal the port), so it is refused here.
 pub(super) fn validate_admin_port_free(config: &AppConfig, errors: &mut Vec<ValidationError>) {
+    // The Admin API is bound only when `global.admin` is configured (`run_server` in `server/builder.rs`);
+    // without it the port stays free and a tcp site may take it.
+    if !config.global.as_ref().is_some_and(|g| g.admin.is_some()) {
+        return;
+    }
     let port = admin_endpoint(config).port;
     for (claim, i) in tcp_claims(config) {
         if claim.contains(port) {

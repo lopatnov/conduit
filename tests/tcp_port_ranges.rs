@@ -243,12 +243,23 @@ fn the_range_form_is_refused_where_it_would_not_work() {
         "an HTTP site inside a tcp range was not refused: {errors:?}"
     );
 
-    // the Admin API port inside the range (no `global.admin.bind`: the default 2019)
-    let errors = errors_of(r#"[{ "port": "2000-2020", "tcp": { "targets": ["a:1"] } }]"#);
+    // the Admin API port inside the range: refused when the Admin API is bound (global.admin set, the
+    // default port 2019), allowed when it is not configured at all (nothing binds 2019 then)
+    let errors = errors_of(
+        r#"{
+            "global": { "admin": { "bind": "127.0.0.1:2019" } },
+            "sites": [{ "port": "2000-2020", "tcp": { "targets": ["a:1"] } }]
+        }"#,
+    );
     assert!(
         errors
             .iter()
             .any(|e| e.message.contains("Admin API port 2019")),
         "the Admin API port inside a range was not refused: {errors:?}"
+    );
+    let errors = errors_of(r#"[{ "port": "2000-2020", "tcp": { "targets": ["a:1"] } }]"#);
+    assert!(
+        !errors.iter().any(|e| e.message.contains("Admin API port")),
+        "a range covering 2019 was refused although no Admin API is bound: {errors:?}"
     );
 }
