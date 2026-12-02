@@ -49,10 +49,13 @@ impl<'a> Target<'a> {
                 && port.bytes().all(|b| b.is_ascii_digit())
                 && port.parse::<u16>().is_ok())
             .then_some(Self::Fixed(target)),
-            // All digits is a port without its host, not a host; a bracket here (no colon, no parsed IPv6 address
-            // before it) is a broken bracket form, which the fixed form refuses the same way.
-            None => (!target.bytes().all(|b| b.is_ascii_digit()) && !target.contains(['[', ']']))
-                .then_some(Self::SamePort(Cow::Borrowed(target))),
+            // All digits is a port without its host, not a host; so is a sign-prefixed one (`+80`, refused like the
+            // fixed form refuses `db:+80`): a bare host starts like a DNS label does, with a letter or a digit. A
+            // bracket here (no colon, no parsed IPv6 address before it) is a broken bracket form, refused the same way.
+            None => (target.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && !target.bytes().all(|b| b.is_ascii_digit())
+                && !target.contains(['[', ']']))
+            .then_some(Self::SamePort(Cow::Borrowed(target))),
         }
     }
 
@@ -137,6 +140,11 @@ mod tests {
             "db:99999",
             "db:+80",
             "[::1]:+80",
+            "+80",
+            "-80",
+            ".db",
+            "_db",
+            "%$#",
             "db\0",
             "db\x1b:80",
             "a:b:80",
@@ -144,7 +152,8 @@ mod tests {
             "db]",
             "d]b",
         ] {
-            // A lone number is a port without its host; a colon splits a host from its port only once.
+            // A lone number (or one with a sign, or junk that does not start like a DNS label) is not a host; a colon
+            // splits a host from its port only once.
             assert!(Target::parse(t).is_none(), "{t:?}");
         }
     }
