@@ -266,8 +266,8 @@ fn the_range_form_is_refused_where_it_would_not_work() {
         "an HTTP site inside a tcp range was not refused: {errors:?}"
     );
 
-    // the Admin API port inside the range: refused when the Admin API is bound (global.admin set, the
-    // default port 2019), allowed when it is not configured at all (nothing binds 2019 then)
+    // the Admin API port inside the range: refused when global.admin.bind listens on it, allowed when
+    // global.admin.bind is absent (the Admin HTTP server does not bind without bind) or uses ephemeral port 0
     let errors = errors_of(
         r#"{
             "global": { "admin": { "bind": "127.0.0.1:2019" } },
@@ -280,9 +280,33 @@ fn the_range_form_is_refused_where_it_would_not_work() {
             .any(|e| e.message.contains("Admin API port 2019")),
         "the Admin API port inside a range was not refused: {errors:?}"
     );
-    let errors = errors_of(r#"[{ "port": "2000-2020", "tcp": { "targets": ["a:1"] } }]"#);
-    assert!(
-        !errors.iter().any(|e| e.message.contains("Admin API port")),
-        "a range covering 2019 was refused although no Admin API is bound: {errors:?}"
+    let errors = errors_of(
+        r#"{
+            "global": { "admin": { "bind": "127.0.0.1:2019" } },
+            "sites": [{ "port": 2019, "tcp": { "targets": ["a:1"] } }]
+        }"#,
     );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("Admin API port 2019") && !e.message.contains("range")),
+        "single-port conflict message should not mention a range: {errors:?}"
+    );
+    for allowed in [
+        r#"[{ "port": "2000-2020", "tcp": { "targets": ["a:1"] } }]"#,
+        r#"{
+            "global": { "admin": { "token": "only-background-tasks" } },
+            "sites": [{ "port": 2019, "tcp": { "targets": ["a:1"] } }]
+        }"#,
+        r#"{
+            "global": { "admin": { "bind": "127.0.0.1:0" } },
+            "sites": [{ "port": 0, "tcp": { "targets": ["a:1"] } }]
+        }"#,
+    ] {
+        let errors = errors_of(allowed);
+        assert!(
+            !errors.iter().any(|e| e.message.contains("Admin API port")),
+            "false Admin API port conflict for {allowed}: {errors:?}"
+        );
+    }
 }

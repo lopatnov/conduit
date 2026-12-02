@@ -21,7 +21,10 @@ pub enum Target<'a> {
 impl<'a> Target<'a> {
     /// Reads `target`, or `None` when it is neither `host:port` nor a bare host.
     pub fn parse(target: &'a str) -> Option<Self> {
-        if target.is_empty() || target.contains(char::is_whitespace) || target.contains('/') {
+        if target.is_empty()
+            || target.contains(|c: char| c.is_whitespace() || c.is_control())
+            || target.contains('/')
+        {
             return None;
         }
         // Before the `host:port` test: `::1` also splits at its last colon, but it is an address, not a host and a port.
@@ -40,10 +43,12 @@ impl<'a> Target<'a> {
         match target.rsplit_once(':') {
             // A host holds no colon or bracket here: an IPv6 address with a port was taken above, and a bare one is not
             // split at its last colon.
-            Some((host, port)) => {
-                (!host.is_empty() && !host.contains([':', '[', ']']) && port.parse::<u16>().is_ok())
-                    .then_some(Self::Fixed(target))
-            }
+            Some((host, port)) => (!host.is_empty()
+                && !host.contains([':', '[', ']'])
+                && !port.is_empty()
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok())
+            .then_some(Self::Fixed(target)),
             // All digits is a port without its host, not a host; a bracket here (no colon, no parsed IPv6 address
             // before it) is a broken bracket form, which the fixed form refuses the same way.
             None => (!target.bytes().all(|b| b.is_ascii_digit()) && !target.contains(['[', ']']))
@@ -130,6 +135,10 @@ mod tests {
             "http://db:80",
             "db/x",
             "db:99999",
+            "db:+80",
+            "[::1]:+80",
+            "db\0",
+            "db\x1b:80",
             "a:b:80",
             "db:80x",
             "db]",

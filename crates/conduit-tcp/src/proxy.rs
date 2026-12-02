@@ -194,10 +194,22 @@ impl TcpProxy {
         if n == 0 {
             return Vec::new();
         }
+        if n == 1 {
+            return vec![0];
+        }
         let start = self.pick_index();
-        let cyclic = (0..n).map(|k| (start + k) % n);
-        let (up, down): (Vec<usize>, Vec<usize>) = cyclic.partition(|&i| !self.is_down(i));
-        up.into_iter().chain(down).collect()
+        let mut up = Vec::with_capacity(n);
+        let mut down = Vec::new();
+        for k in 0..n {
+            let idx = (start + k) % n;
+            if self.is_down(idx) {
+                down.push(idx);
+            } else {
+                up.push(idx);
+            }
+        }
+        up.extend(down);
+        up
     }
 
     /// Connect to the first target that answers, marking each one that does not as down. `client_port` is the port the
@@ -846,6 +858,7 @@ mod tests {
 
     // ── PROXY protocol, through real sockets (#757) ──────────────────────────
 
+    #[cfg(unix)]
     fn pp_cfg(sources: &[&str]) -> ProxyProtocolConfig {
         ProxyProtocolConfig {
             trusted_sources: sources.iter().map(|s| (*s).to_owned()).collect(),
@@ -855,6 +868,7 @@ mod tests {
 
     /// Everything the client reads until the proxy closes the connection (EOF, or a reset because it closed with our bytes
     /// unread). A connection still open after `wait` fails the test: a timeout is not a refusal.
+    #[cfg(unix)]
     async fn read_all(c: &mut tokio::net::TcpStream, wait: Duration) -> Vec<u8> {
         let mut out = Vec::new();
         let mut buf = [0u8; 1024];

@@ -69,6 +69,71 @@ pub fn make_tls_settings(
     Ok(settings)
 }
 
+/// Validated TLS inputs that can yield one [`TlsSettings`] per listener port without
+/// re-validating the certificate/key pair or reloading the mTLS CA across a port range.
+pub struct PreparedTlsSettings<'a> {
+    cert_path: &'a str,
+    key_path: &'a str,
+    enable_h2: bool,
+    verifier: Option<Arc<dyn ClientCertVerifier>>,
+    first: Option<TlsSettings>,
+}
+
+impl<'a> PreparedTlsSettings<'a> {
+    /// Validate `cert_path` and `key_path` (and load the optional mTLS CA) once, logging
+    /// mTLS enablement once, and hold the validated first [`TlsSettings`].
+    pub fn new(
+        cert_path: &'a str,
+        key_path: &'a str,
+        enable_h2: bool,
+        client_auth: Option<&TlsClientAuth>,
+    ) -> anyhow::Result<Self> {
+        let mut settings = make_tls_settings(cert_path, key_path, enable_h2)?;
+        let verifier = match client_auth {
+            Some(ca) => {
+                let v = build_client_verifier(&ca.ca, ca.optional)
+                    .map_err(|e| anyhow::anyhow!("failed to load mTLS CA from {}: {e}", ca.ca))?;
+                settings.set_client_cert_verifier(Arc::clone(&v));
+                tracing::info!(
+                    ca = %ca.ca,
+                    optional = ca.optional,
+                    "mTLS client certificate verification enabled"
+                );
+                Some(v)
+            }
+            None => None,
+        };
+        Ok(Self {
+            cert_path,
+            key_path,
+            enable_h2,
+            verifier,
+            first: Some(settings),
+        })
+    }
+
+    /// Return the prepared [`TlsSettings`] for the next listener port.
+    pub fn next_settings(&mut self) -> anyhow::Result<TlsSettings> {
+        if let Some(first) = self.first.take() {
+            return Ok(first);
+        }
+        let mut settings =
+            TlsSettings::intermediate(self.cert_path, self.key_path).map_err(|e| {
+                anyhow::anyhow!(
+                    "failed to load TLS certificate from {}: {e}",
+                    self.cert_path
+                )
+            })?;
+        if self.enable_h2 {
+            settings.enable_h2();
+        }
+        if let Some(verifier) = &self.verifier {
+            settings.set_client_cert_verifier(Arc::clone(verifier));
+        }
+        Ok(settings)
+    }
+}
+
 /// Build a Pingora [`TlsSettings`] with mTLS client certificate verification.
 ///
 /// Loads the CA certificate from `client_auth.ca` (PEM) and builds a
@@ -82,18 +147,7 @@ pub fn make_tls_settings_with_client_auth(
     enable_h2: bool,
     client_auth: &TlsClientAuth,
 ) -> anyhow::Result<TlsSettings> {
-    let mut settings = make_tls_settings(cert_path, key_path, enable_h2)?;
-
-    let verifier = build_client_verifier(&client_auth.ca, client_auth.optional)
-        .map_err(|e| anyhow::anyhow!("failed to load mTLS CA from {}: {e}", client_auth.ca))?;
-
-    settings.set_client_cert_verifier(verifier);
-    tracing::info!(
-        ca = %client_auth.ca,
-        optional = client_auth.optional,
-        "mTLS client certificate verification enabled"
-    );
-    Ok(settings)
+    PreparedTlsSettings::new(cert_path, key_path, enable_h2, Some(client_auth))?.next_settings()
 }
 /// Moved to `crates/conduit-admin` (issue #146) with the `POST /certs/reload` handler that uses it; re-exported so
 /// this module's tests and callers keep the old path.

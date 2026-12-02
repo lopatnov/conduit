@@ -7,7 +7,7 @@
 use url::Url as ParsedUrl;
 
 #[cfg(feature = "proxy")]
-use super::cross_site::effective_port;
+use super::cross_site::{effective_port, tcp_claim};
 #[cfg(feature = "proxy")]
 use super::warnings::sanitize_for_log;
 
@@ -19,12 +19,11 @@ use crate::config::schema::{ProxyRouteTarget, SiteConfig};
 /// -- the `proxy` variant.
 #[cfg(feature = "proxy")]
 pub(super) fn check_proxy_loop_warnings(config: &AppConfig, warnings: &mut Vec<String>) {
-    let listening_ports: Vec<u16> = config.sites.iter().map(effective_port).collect();
     for (i, site) in config.sites.iter().enumerate() {
         let targets = collect_proxy_targets(site);
         for target in &targets {
             if let Some(port) = loopback_port(target) {
-                if listening_ports.contains(&port) {
+                if is_listening_port(config, port) {
                     warnings.push(format!(
                         "sites[{i}] proxies to '{}' which appears to point back to \
                          Conduit itself (loopback + port {port} is a configured listening port) \
@@ -35,6 +34,17 @@ pub(super) fn check_proxy_loop_warnings(config: &AppConfig, warnings: &mut Vec<S
             }
         }
     }
+}
+
+#[cfg(feature = "proxy")]
+fn is_listening_port(config: &AppConfig, port: u16) -> bool {
+    config.sites.iter().any(|site| {
+        if site.tcp.is_some() {
+            tcp_claim(site).contains(port)
+        } else {
+            effective_port(site) == port
+        }
+    })
 }
 
 /// No-`proxy` variant of [`check_proxy_loop_warnings`]: nothing is proxied
@@ -107,5 +117,27 @@ fn loopback_port(url: &str) -> Option<u16> {
         })
     } else {
         None
+    }
+}
+
+#[cfg(all(test, feature = "proxy"))]
+mod tests {
+    use super::check_proxy_loop_warnings;
+
+    #[test]
+    fn tcp_port_range_triggers_proxy_loop_warning_on_member_port() {
+        let config = crate::config::from_str(
+            r#"[
+                { "port": "5000-5010", "tcp": { "targets": ["a:1"] } },
+                { "port": 8080, "proxy": "http://127.0.0.1:5005" },
+                { "port": 8081, "proxy": "http://127.0.0.1:5011" }
+            ]"#,
+        )
+        .unwrap();
+        let mut warnings = Vec::new();
+        check_proxy_loop_warnings(&config, &mut warnings);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("sites[1]"), "{warnings:?}");
+        assert!(warnings[0].contains("port 5005"), "{warnings:?}");
     }
 }

@@ -6,13 +6,17 @@
 // upstream_health.rs), `rewrite_config`/`reload` (security.rs, hot_reload.rs).
 #![allow(dead_code)]
 
-// Every integration-test binary runs on the allocator the shipped binary uses (mimalloc secure, a package default
-// feature): the tests drive the real `conduit` process, and the driver allocates the same way (config parsing,
-// buffers), so secure mode's double-free detection sees the test code as well. A `--no-default-features` test build
-// keeps the system allocator, matching the binary it builds.
-#[cfg(feature = "mimalloc")]
+// Every integration-test binary runs on the allocator the built binary uses (`src/main.rs`: mimalloc secure by
+// default, jemalloc when `--features jemalloc` is set): the tests drive the real `conduit` process, and the driver
+// allocates the same way (config parsing, buffers), so secure mode's double-free detection sees the test code as
+// well. A `--no-default-features` test build keeps the system allocator, matching the binary it builds.
+#[cfg(all(feature = "mimalloc", not(feature = "jemalloc")))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[cfg(feature = "jemalloc")]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 use std::net::TcpListener;
 use std::path::PathBuf;

@@ -1,7 +1,7 @@
 //! Checks that span more than one site: port conflicts, duplicate `host:port`, the HTTP-redirect
 //! port collision and the multiple-Redis-URLs warning.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::ValidationError;
 
@@ -91,7 +91,7 @@ pub(super) fn effective_port(site: &SiteConfig) -> u16 {
 }
 
 /// The ports a `tcp` site claims on the OS: its whole range, or its one port (80 when it names none).
-fn tcp_claim(site: &SiteConfig) -> SitePort {
+pub(super) fn tcp_claim(site: &SiteConfig) -> SitePort {
     site.port.unwrap_or_else(|| SitePort::single(80))
 }
 
@@ -110,7 +110,7 @@ fn check_tcp_site_port_conflicts(
     i: usize,
     claim: SitePort,
     claims: &[(SitePort, usize)],
-    seen: &HashMap<(String, u16), usize>,
+    seen: &BTreeMap<(String, u16), usize>,
     errors: &mut Vec<ValidationError>,
 ) {
     for (prev, j) in claims {
@@ -141,7 +141,7 @@ fn check_http_site_port_conflicts(
     site: &SiteConfig,
     port: u16,
     claims: &[(SitePort, usize)],
-    seen: &mut HashMap<(String, u16), usize>,
+    seen: &mut BTreeMap<(String, u16), usize>,
     errors: &mut Vec<ValidationError>,
 ) {
     for (claim, j) in claims {
@@ -173,7 +173,7 @@ pub(super) fn validate_no_duplicate_host_port(
     // Ports claimed by TCP proxy sites — TCP binds the OS ports regardless of host, so no other site
     // (HTTP or TCP) may use a port inside a claimed range.
     let mut tcp_claims: Vec<(SitePort, usize)> = Vec::new();
-    let mut seen: HashMap<(String, u16), usize> = HashMap::new();
+    let mut seen: BTreeMap<(String, u16), usize> = BTreeMap::new();
 
     for (i, site) in config.sites.iter().enumerate() {
         if site.tcp.is_some() {
@@ -307,21 +307,37 @@ pub(super) fn validate_global(config: &AppConfig, errors: &mut Vec<ValidationErr
 /// A `tcp` site binds its ports before the Admin API binds its own: a range that contains the admin
 /// port would make the start-up fail (or, reordered, steal the port), so it is refused here.
 pub(super) fn validate_admin_port_free(config: &AppConfig, errors: &mut Vec<ValidationError>) {
-    // The Admin API is bound only when `global.admin` is configured (`run_server` in `server/builder.rs`);
-    // without it the port stays free and a tcp site may take it.
-    if !config.global.as_ref().is_some_and(|g| g.admin.is_some()) {
+    // The Admin HTTP server binds only when `global.admin.bind` is set (`run_server` in `server/builder.rs`,
+    // `AdminApiService::started` in `admin/api.rs`); without `bind` (or on ephemeral port `0`) nothing claims
+    // that port on the host.
+    let Some(bind) = config
+        .global
+        .as_ref()
+        .and_then(|g| g.admin.as_ref())
+        .and_then(|a| a.bind.as_deref())
+    else {
+        return;
+    };
+    let Some(AdminEndpoint { port, .. }) = split_bind(bind) else {
+        return;
+    };
+    if port == 0 {
         return;
     }
-    let port = admin_endpoint(config).port;
     for (claim, i) in tcp_claims(config) {
         if claim.contains(port) {
-            errors.push(ValidationError::new(
-                format!("sites[{i}].port"),
+            let message = if claim.is_range() {
                 format!(
                     "the Admin API port {port} is inside the TCP proxy port range {claim}: the Admin API could not bind. \
                      Move the range or set global.admin.bind to a port outside it"
-                ),
-            ));
+                )
+            } else {
+                format!(
+                    "the Admin API port {port} is already claimed by this TCP proxy site: the Admin API could not bind. \
+                     Move the site's port or set global.admin.bind to another port"
+                )
+            };
+            errors.push(ValidationError::new(format!("sites[{i}].port"), message));
         }
     }
 }

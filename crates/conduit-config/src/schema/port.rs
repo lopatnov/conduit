@@ -105,10 +105,14 @@ impl FromStr for SitePort {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         // The rejected text is not echoed back: it reaches parse diagnostics, and a mistyped field can hold a
         // secret (`diagnostics_do_not_echo_the_rejected_value`). The field's path in the config names it.
+        let err =
+            || "a port is a number (0-65535), or a range of them like \"5000-5010\"".to_owned();
         let number = |t: &str| {
-            t.trim().parse::<u16>().map_err(|_| {
-                "a port is a number (0-65535), or a range of them like \"5000-5010\"".to_owned()
-            })
+            let trimmed = t.trim();
+            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(err());
+            }
+            trimmed.parse::<u16>().map_err(|_| err())
         };
         match s.split_once('-') {
             Some((first, last)) => Ok(Self::range(number(first)?, number(last)?)),
@@ -197,6 +201,8 @@ mod tests {
             r#""70000-70001""#,
             "70000",
             "-1",
+            r#""+8080""#,
+            r#""5000-+5010""#,
             "1.5",
             "true",
         ] {
