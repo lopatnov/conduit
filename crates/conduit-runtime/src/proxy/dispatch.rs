@@ -148,7 +148,7 @@ fn find_host_match(sites: &[SiteConfig], host: &str, server_port: u16) -> Option
     let mut best: Option<usize> = None;
     for (i, site) in sites.iter().enumerate() {
         if site.host.as_deref() == Some(host) {
-            if site.port == Some(server_port) {
+            if site.first_port() == Some(server_port) {
                 return Some(i); // exact host+port match
             }
             best.get_or_insert(i);
@@ -162,7 +162,7 @@ fn find_wildcard_match(sites: &[SiteConfig], server_port: u16) -> Option<usize> 
     let mut best: Option<usize> = None;
     for (i, site) in sites.iter().enumerate() {
         if matches!(site.host.as_deref(), None | Some("*")) {
-            if site.port == Some(server_port) {
+            if site.first_port() == Some(server_port) {
                 return Some(i);
             }
             best.get_or_insert(i);

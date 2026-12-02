@@ -12,6 +12,7 @@ mod content;
 mod limits;
 mod logging;
 mod middleware;
+mod port;
 mod proxy;
 mod routing;
 mod site;
@@ -43,6 +44,7 @@ pub use content::{
 pub use limits::{IpFilterConfig, LimitsConfig};
 pub use logging::{LogFormat, LoggingConfig, LoggingOptions};
 pub use middleware::{FaultAbort, FaultDelay, FaultInjectionConfig, MiddlewareEntry};
+pub use port::SitePort;
 pub use proxy::{
     CacheConfig, ConnectionPoolConfig, ProxyConfig, ProxyProtocolConfig, ProxyRouteConfig,
     ProxyRouteTarget, ProxyTimeout, RetryConfig, RewriteRule, StickyConfig, TcpConfig,

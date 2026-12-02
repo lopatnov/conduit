@@ -38,7 +38,7 @@
 [] error|sites[61].rateLimit.store|invalid store "memcached://localhost" — must be "memory", "redis" (the address is global.redis.url), a redis:// URL (plaintext), or a rediss:// URL (TLS)
 [] error|sites[63].tcp.targets|at least one target is required for a TCP proxy site
 [] error|sites[64].tcp.targets[0]|TCP target "http://mysql:3306" must be a plain host:port — no http:// prefix
-[] error|sites[65].tcp.targets[0]|TCP target "just-a-host" must include a port, e.g. "host:3306" or "[::1]:3306" for IPv6
+[] error|sites[65].tcp.targets[0]|TCP target "just-a-host" must include a port, e.g. "host:3306". A host without a port is only for a site with a port range (port: "5000-5010"), where it is reached on the port the client connected to
 [] error|sites[66].tcp|tcp cannot be combined with proxy on the same site
 [] error|sites[67].middleware[0].path|middleware type "script" requires a "path" field
 [rhai] warning|sites[68].middleware[0].path|script "./my.rhai" cannot be read (entity not found); until that is fixed this entry is skipped and requests pass through it (after a reload, a version that already ran in this process stays in use)

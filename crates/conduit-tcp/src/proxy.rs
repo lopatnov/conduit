@@ -50,6 +50,7 @@ use crate::config::{ProxyProtocolConfig, TcpConfig};
 use crate::limits::{Limits, Refusal};
 use crate::proxy_protocol::{self as pp, Header, ReadError};
 use crate::relay::{relay, Outcome};
+use crate::target::Target;
 use crate::throttle::Throttle;
 use tokio::io::AsyncWriteExt;
 
@@ -81,8 +82,8 @@ pub struct TcpProxy {
     limits: Arc<Limits>,
     /// Quiet time after which a connection is closed (`None` = never).
     idle_timeout: Option<Duration>,
-    /// Names the site in log lines (its port); 0 until [`TcpProxy::with_port`].
-    port: u16,
+    /// Names the site in log lines (its port, or its port range); "0" until [`TcpProxy::with_port`].
+    port: String,
     /// `proxyProtocol`: read the header of the client's connection (`None` = the socket address is the client).
     accept: Option<Accept>,
     /// `sendProxyProtocol`: the header to write to the upstream.
@@ -122,7 +123,7 @@ impl TcpProxy {
                 0 => None,
                 secs => Some(Duration::from_secs(secs)),
             },
-            port: 0,
+            port: "0".to_owned(),
             accept: None,
             send: cfg.send_proxy_protocol,
         }
@@ -137,9 +138,10 @@ impl TcpProxy {
         self
     }
 
-    /// The port the site listens on, named in the log line about refused connections.
-    pub fn with_port(mut self, port: u16) -> Self {
-        self.port = port;
+    /// The port the site listens on (a number, or a range such as `5000-5010`), named in the log lines about refused
+    /// connections.
+    pub fn with_port(mut self, port: impl std::fmt::Display) -> Self {
+        self.port = port.to_string();
         self
     }
 
@@ -170,12 +172,25 @@ impl TcpProxy {
         up.into_iter().chain(down).collect()
     }
 
-    /// Connect to the first target that answers, marking each one that does not as down.
-    async fn connect_any(&self) -> Option<(TcpStream, &str)> {
+    /// Connect to the first target that answers, marking each one that does not as down. `client_port` is the port the
+    /// client connected to: a target written as a bare host (a port-range site) is reached on it. The mark is per target,
+    /// not per port, so one dead port on a host sends the next connections for any port of it to the other targets first.
+    async fn connect_any(&self, client_port: Option<u16>) -> Option<(TcpStream, String)> {
         for idx in self.try_order() {
-            let target = self.targets[idx].as_str();
+            let raw = self.targets[idx].as_str();
+            let target = match Target::parse(raw) {
+                Some(parsed) => match parsed.address(client_port) {
+                    Some(address) => address.into_owned(),
+                    None => {
+                        tracing::warn!(target = raw, "TCP proxy: a target without a port needs the port the client connected to, which is unknown");
+                        continue;
+                    }
+                },
+                None => raw.to_owned(),
+            };
+            let target = target.as_str();
             match tokio::time::timeout(self.connect_timeout, TcpStream::connect(target)).await {
-                Ok(Ok(stream)) => return Some((stream, target)),
+                Ok(Ok(stream)) => return Some((stream, target.to_owned())),
                 Ok(Err(e)) => tracing::warn!(target, "TCP proxy: upstream connect error: {e}"),
                 Err(_) => tracing::warn!(
                     target,
@@ -201,7 +216,7 @@ impl TcpProxy {
         if !accept.cfg.trusts(&peer.ip()) {
             if let Some(n) = accept.refused.note() {
                 tracing::warn!(
-                    port = self.port,
+                    port = %self.port,
                     peer = %peer.ip(),
                     refused = n,
                     "TCP proxy: connection from an address not in proxyProtocol.trustedSources closed"
@@ -215,7 +230,7 @@ impl TcpProxy {
             Err(_) => {
                 if let Some(n) = self.limits.note_refusal() {
                     tracing::warn!(
-                        port = self.port,
+                        port = %self.port,
                         refusal = "maxConnections",
                         refused = n,
                         "TCP proxy: connections refused because a limit is reached"
@@ -248,7 +263,7 @@ impl TcpProxy {
                         ReadError::Io(e) => e.to_string(),
                     };
                     tracing::warn!(
-                        port = self.port,
+                        port = %self.port,
                         peer = %peer.ip(),
                         refused = n,
                         "TCP proxy: connection closed, no valid PROXY protocol header: {why}"
@@ -365,7 +380,7 @@ impl ServerApp for TcpProxy {
             Err(refusal) => {
                 if let Some(n) = self.limits.note_refusal() {
                     tracing::warn!(
-                        port = self.port,
+                        port = %self.port,
                         refusal = match refusal {
                             Refusal::SiteFull => "maxConnections",
                             Refusal::ClientFull => "maxConnectionsPerIp",
@@ -377,7 +392,8 @@ impl ServerApp for TcpProxy {
                 return None;
             }
         };
-        let Some((upstream, target)) = self.connect_any().await else {
+        let Some((upstream, target)) = self.connect_any(socket_local.map(|a| a.port())).await
+        else {
             tracing::warn!("TCP proxy: no upstream target could be reached");
             return None;
         };
@@ -503,7 +519,7 @@ mod tests {
         let proxy = make_proxy(&[dead.as_str(), live_addr.as_str()], None);
         // Six connections, round-robin over a dead and a live target: all reach the live one (before #725, 3 of 6).
         for k in 0..6 {
-            let (_stream, target) = proxy.connect_any().await.expect("a target answers");
+            let (_stream, target) = proxy.connect_any(None).await.expect("a target answers");
             assert_eq!(target, live_addr, "connection {k}");
         }
         assert!(
@@ -515,7 +531,43 @@ mod tests {
     #[tokio::test]
     async fn no_target_answering_ends_the_connection_attempt() {
         let proxy = make_proxy(&[dead_addr().as_str(), dead_addr().as_str()], None);
-        assert!(proxy.connect_any().await.is_none());
+        assert!(proxy.connect_any(None).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_bare_host_is_reached_on_the_port_the_client_connected_to() {
+        // Two listeners stand for two ports of one backend. A client that came in on the second must reach the second, and
+        // a target with a port of its own must not follow the client's port.
+        let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let second = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (p1, p2) = (
+            first.local_addr().unwrap().port(),
+            second.local_addr().unwrap().port(),
+        );
+        assert_ne!(p1, p2);
+
+        let bare = make_proxy(&["127.0.0.1"], None);
+        let (_s, target) = bare
+            .connect_any(Some(p2))
+            .await
+            .expect("the second port answers");
+        assert_eq!(target, format!("127.0.0.1:{p2}"));
+        let (_s, target) = bare
+            .connect_any(Some(p1))
+            .await
+            .expect("the first port answers");
+        assert_eq!(target, format!("127.0.0.1:{p1}"));
+        assert!(
+            bare.connect_any(None).await.is_none(),
+            "a bare host needs the client's port: with none it is skipped, not guessed"
+        );
+
+        let fixed = make_proxy(&[format!("127.0.0.1:{p1}").as_str()], None);
+        let (_s, target) = fixed
+            .connect_any(Some(p2))
+            .await
+            .expect("its own port answers");
+        assert_eq!(target, format!("127.0.0.1:{p1}"));
     }
 
     #[test]

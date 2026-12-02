@@ -311,8 +311,24 @@ fn requires_raw_tcp(config: &serde_json::Value, port: u16) -> bool {
         None => std::slice::from_ref(config), // single-site shorthand form
     };
     sites.iter().any(|site| {
-        site.get("tcp").is_some()
-            && site.get("port").and_then(|p| p.as_u64()) == Some(u64::from(port))
+        if site.get("tcp").is_none() {
+            return false;
+        }
+        match site.get("port") {
+            // a number: the site's one port
+            Some(p) if p.is_u64() => p.as_u64() == Some(u64::from(port)),
+            // a range ("5000-5010"): the site listens on every port inside it
+            Some(p) if p.is_string() => p.as_str().map_or(false, |text| {
+                text.split_once('-').map_or(false, |(first, last)| {
+                    let (first, last) = (first.trim().parse::<u16>(), last.trim().parse::<u16>());
+                    match (first, last) {
+                        (Ok(first), Ok(last)) => (first..=last).contains(&port),
+                        _ => false,
+                    }
+                })
+            }),
+            _ => false,
+        }
     })
 }
 

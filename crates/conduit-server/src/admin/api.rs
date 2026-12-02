@@ -359,9 +359,7 @@ fn bound_listeners(
     let mut out: std::collections::BTreeMap<u16, (Option<String>, Option<String>)> =
         std::collections::BTreeMap::new();
     for site in cfg.sites.iter().filter(|s| s.tcp.is_none()) {
-        let port = site
-            .port
-            .unwrap_or(if site.tls.is_some() { 443 } else { 80 });
+        let port = site.port_or(if site.tls.is_some() { 443 } else { 80 });
         let entry = out.entry(port).or_default();
         if entry.0.is_none() {
             if let Some(t) = site.tls.as_ref() {
@@ -575,6 +573,23 @@ mod tests {
         assert!(
             cold.iter().any(|f| f.contains("port")),
             "port must be cold: {cold:?}"
+        );
+    }
+
+    #[test]
+    fn a_changed_tcp_port_range_is_cold() {
+        // Growing the range adds listeners, which only a restart can build: the added ports are cold, the kept
+        // ones hold the same block and are not.
+        let old = cfg(r#"{"sites":[{"port":"5000-5010","tcp":{"targets":["db:3306"]}}]}"#);
+        let new = cfg(r#"{"sites":[{"port":"5000-5012","tcp":{"targets":["db:3306"]}}]}"#);
+        let cold = detect_cold_changes(&old, &new);
+        assert!(
+            cold.iter().any(|f| f.contains("sites[port 5011].tcp")),
+            "the added ports of the range must be cold: {cold:?}"
+        );
+        assert!(
+            !cold.iter().any(|f| f.contains("sites[port 5005].tcp")),
+            "the kept ports must not be reported: {cold:?}"
         );
     }
 

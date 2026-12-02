@@ -1,14 +1,20 @@
 //! The keyed views of a config that `detect_cold_changes` (in `api.rs`) compares between the running and the reloaded
 //! config: one entry per port or host, so a block added, removed or changed on a site is seen as one change.
 
-/// The `tcp` block of every TCP site, by the port it listens on (the first site wins for a repeated port).
+/// The `tcp` block of every TCP site, by every port it listens on (a range site claims one entry per port, so
+/// growing or shrinking the range is seen as ports added and removed; the first site wins for a repeated port).
 pub(super) fn tcp_by_port(
     cfg: &crate::config::schema::AppConfig,
 ) -> std::collections::BTreeMap<u16, &crate::config::schema::TcpConfig> {
     let mut out = std::collections::BTreeMap::new();
     for site in &cfg.sites {
         if let Some(tcp) = site.tcp.as_ref() {
-            out.entry(site.port.unwrap_or(80)).or_insert(tcp);
+            let claim = site
+                .port
+                .unwrap_or_else(|| crate::config::schema::SitePort::single(80));
+            for p in claim.ports() {
+                out.entry(p).or_insert(tcp);
+            }
         }
     }
     out
@@ -28,9 +34,7 @@ pub(super) fn https_client_auth_by_port(
     > = std::collections::BTreeMap::new();
     let mut decided = std::collections::BTreeSet::new();
     for site in cfg.sites.iter().filter(|s| s.tcp.is_none()) {
-        let port = site
-            .port
-            .unwrap_or(if site.tls.is_some() { 443 } else { 80 });
+        let port = site.port_or(if site.tls.is_some() { 443 } else { 80 });
         let rules = out.entry(port).or_default();
         let Some(t) = site.tls.as_ref() else {
             continue;
@@ -49,7 +53,7 @@ pub(super) fn https_client_auth_by_port(
     out
 }
 
-/// The `tls` block of every TCP site that has one (a TCP site that terminates TLS), by the port it listens on: the
+/// The `tls` block of every TCP site that has one (a TCP site that terminates TLS), by every port it listens on: the
 /// certificate, the key and the client-certificate rule are loaded once, when the listener is built.
 pub(super) fn tcp_tls_by_port(
     cfg: &crate::config::schema::AppConfig,
@@ -57,24 +61,31 @@ pub(super) fn tcp_tls_by_port(
     let mut out = std::collections::BTreeMap::new();
     for site in &cfg.sites {
         if let (Some(_), Some(tls)) = (site.tcp.as_ref(), site.tls.as_ref()) {
-            out.entry(site.port.unwrap_or(80)).or_insert(tls);
+            let claim = site
+                .port
+                .unwrap_or_else(|| crate::config::schema::SitePort::single(80));
+            for p in claim.ports() {
+                out.entry(p).or_insert(tls);
+            }
         }
     }
     out
 }
 
-/// The `proxyProtocol` block of every site that has one, by the port it listens on (the first site wins for a repeated
-/// port; validation requires sites that share a port to agree).
+/// The `proxyProtocol` block of every site that has one, by every port it listens on (the first site wins for a
+/// repeated port; validation requires sites that share a port to agree).
 pub(super) fn proxy_protocol_by_port(
     cfg: &crate::config::schema::AppConfig,
 ) -> std::collections::BTreeMap<u16, &crate::config::schema::ProxyProtocolConfig> {
     let mut out = std::collections::BTreeMap::new();
     for site in &cfg.sites {
         if let Some(pp) = site.proxy_protocol.as_ref() {
-            let port = site
-                .port
-                .unwrap_or(if site.tls.is_some() { 443 } else { 80 });
-            out.entry(port).or_insert(pp);
+            let claim = site.port.unwrap_or_else(|| {
+                crate::config::schema::SitePort::single(if site.tls.is_some() { 443 } else { 80 })
+            });
+            for p in claim.ports() {
+                out.entry(p).or_insert(pp);
+            }
         }
     }
     out

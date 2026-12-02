@@ -12,7 +12,7 @@ use super::{
     HotReloadConfig, Http2Config, IpFilterConfig, JwtAuthConfig, LimitsConfig, LoggingConfig,
     MetricsConfig, MiddlewareEntry, OutlierDetectionConfig, ProxyConfig, ProxyProtocolConfig,
     RateLimitConfig, RedirectRule, ResponseTimeConfig, RouteConfig, SecurityHeadersConfig,
-    StaticConfig, StaticOptions, TcpConfig, TlsConfig, UploadConfig,
+    SitePort, StaticConfig, StaticOptions, TcpConfig, TlsConfig, UploadConfig,
 };
 
 // ── Site config ────────────────────────────────────────────────────────────
@@ -22,8 +22,10 @@ use super::{
 pub struct SiteConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// The port the site listens on: one port, or on a `tcp` site a range (`"5000-5010"`) that shares one proxy, so
+    /// `maxConnections` and `maxConnectionsPerIp` count the whole site, not each port.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub port: Option<u16>,
+    pub port: Option<SitePort>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls: Option<TlsConfig>,
@@ -245,4 +247,17 @@ pub struct SiteConfig {
     /// field set; see `validate::feature_warnings()` for how it's surfaced.
     #[serde(flatten)]
     pub extra: IndexMap<String, serde_json::Value>,
+}
+
+impl SiteConfig {
+    /// The port of the site, if it names one; for a range, its first port. Every site but a `tcp` one reads its port
+    /// through this or [`SiteConfig::port_or`]: a range on any other site is refused at validation.
+    pub fn first_port(&self) -> Option<u16> {
+        self.port.map(SitePort::first)
+    }
+
+    /// [`SiteConfig::first_port`], or `default` when the site names no port.
+    pub fn port_or(&self, default: u16) -> u16 {
+        self.first_port().unwrap_or(default)
+    }
 }

@@ -57,7 +57,7 @@
       "properties": {
         "$schema": { "type": "string", "description": "Editor hint; ignored by Conduit." },
         "host": { "type": "string", "description": "Virtual host name. '*' matches any host. With tls.acme it must be a plain DNS name, because the certificate and key files are named after it." },
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "port": { "description": "The port the site listens on: one port, or (on a tcp site) a range of them such as \"5000-5010\". A range holds at most 1024 ports, must not include 0, and is a restart-only change.", "oneOf": [ { "type": "integer", "minimum": 0, "maximum": 65535 }, { "type": "string", "pattern": "^[1-9][0-9]{0,4}-[1-9][0-9]{0,4}$" } ] },
         "tls":  { "$ref": "#/$defs/TlsConfig" },
         "http2": {
           "type": "object",

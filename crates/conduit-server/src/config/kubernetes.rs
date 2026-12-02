@@ -107,7 +107,7 @@ impl CrdConfigBuilder for ConduitSchema {
             .unwrap_or(if spec.tls.is_some() { 443 } else { 80 });
         let same_port: Vec<&SiteConfig> = others
             .iter()
-            .filter(|o| o.port.unwrap_or(if o.tls.is_some() { 443 } else { 80 }) == port)
+            .filter(|o| o.port_or(if o.tls.is_some() { 443 } else { 80 }) == port)
             .collect();
         // On a port of its own nothing falls through to another site: the listener is not bound and the
         // connection is refused. (A new port would also be a restart-only change that refuses the whole update.)
@@ -553,7 +553,7 @@ mod tests {
     fn spec_to_site_config_port_and_host() {
         let spec = make_spec(8080, Some("app.example.com"));
         let site = spec_to_site_config(&spec).expect("conversion must succeed");
-        assert_eq!(site.port, Some(8080));
+        assert_eq!(site.first_port(), Some(8080));
         assert_eq!(site.host.as_deref(), Some("app.example.com"));
     }
 
@@ -561,7 +561,7 @@ mod tests {
     fn spec_to_site_config_minimal_defaults() {
         let spec = make_spec(3000, None);
         let site = spec_to_site_config(&spec).expect("conversion must succeed");
-        assert_eq!(site.port, Some(3000));
+        assert_eq!(site.first_port(), Some(3000));
         assert!(site.host.is_none());
         assert!(site.proxy.is_none());
         assert!(site.health_check.is_none());
@@ -837,7 +837,7 @@ mod tests {
         let (cfg, _) =
             conduit_k8s::SiteSet::<ConduitSchema>::new().build(all.iter(), "127.0.0.1:2019");
         assert_eq!(cfg.sites.len(), 1);
-        assert_eq!(cfg.sites[0].port, Some(8080));
+        assert_eq!(cfg.sites[0].first_port(), Some(8080));
     }
 
     /// A site that is left out must not hand its host to another site of the same port: `find_site_idx` falls back
@@ -857,7 +857,7 @@ mod tests {
         let site = cfg
             .sites
             .iter()
-            .find(|s| s.host.as_deref() == Some("bad.example.com") && s.port == Some(8080))
+            .find(|s| s.host.as_deref() == Some("bad.example.com") && s.first_port() == Some(8080))
             .expect("a site answers for the host");
         assert!(site.proxy.is_none(), "the placeholder proxies nothing");
         assert_eq!(site.fallback.as_ref().and_then(|f| f.status), Some(503));
@@ -905,7 +905,7 @@ mod tests {
         assert_eq!(answered, ["bad-1", "bad-catch-all"]);
         // the catch-all has no host, so an unknown host on 8080 reaches it and not the first site
         assert!(cfg.sites.iter().any(|s| s.host.is_none()
-            && s.port == Some(8080)
+            && s.first_port() == Some(8080)
             && s.fallback.as_ref().and_then(|f| f.status) == Some(503)));
     }
 
@@ -927,8 +927,8 @@ mod tests {
         ];
         let cfg = build_app_config(sites.iter(), "127.0.0.1:2019").expect("build must succeed");
         assert_eq!(cfg.sites.len(), 2);
-        assert_eq!(cfg.sites[0].port, Some(8080));
-        assert_eq!(cfg.sites[1].port, Some(8081));
+        assert_eq!(cfg.sites[0].first_port(), Some(8080));
+        assert_eq!(cfg.sites[1].first_port(), Some(8081));
     }
 
     #[test]

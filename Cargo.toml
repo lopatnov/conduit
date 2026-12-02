@@ -1087,6 +1087,10 @@ name = "tcp_proxy"
 required-features = ["tcp"]
 
 [[test]]
+name = "tcp_port_ranges"
+required-features = ["tcp"]
+
+[[test]]
 name = "tcp_tls"
 required-features = ["tcp"]
 

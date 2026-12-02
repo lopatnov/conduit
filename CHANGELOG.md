@@ -46,6 +46,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Port ranges on `tcp` sites** (#757, item 4 of 5): `port: "5000-5010"` (a string; a plain number stays a number) opens
+  every port of the range as its own listening socket, all endpoints of one service, so `maxConnections` and
+  `maxConnectionsPerIp` count the whole site, not each port. A range holds at most 1024 ports, must not include 0, is
+  refused on a site without `tcp`, and overlaps with another site's port, the Admin API port or a `httpRedirectPort` are
+  validation errors. One failed bind fails the start-up naming the port. A changed `port` is a cold change (restart). On a
+  range site a `tcp.targets` entry may be a bare host (`"db"`, `"10.0.0.5"`, `"[::1]"`): the upstream is reached on the
+  port the client connected to (HAProxy's rule), which suits a backend that uses the same numbers (an FTP passive range,
+  game-server ports); on a single-port site it stays the error it was. Tests: `tests/tcp_port_ranges.rs` (real server) and
+  `scripts/e2e/tcp-port-ranges.sh`.
+
 - **`contrib/k8s/example-site.yaml` has a `Service`** in front of its Deployment (port 80 to the sites' port 8080), as
   `docs/kubernetes.md` describes; before, the example applied cleanly but nothing routed to the pods.
 - **An end-to-end test on a real Kubernetes API server** (#764; CI job `e2e-kubernetes`, `scripts/e2e/kubernetes.sh`): k3s

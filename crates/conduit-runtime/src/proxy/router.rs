@@ -257,7 +257,7 @@ fn resolve_site_proxy(
     upstream_health: &UpstreamRegistry,
 ) -> Option<RouteResult> {
     let proxy_cfg = site.proxy.as_ref()?;
-    let site_label = crate::proxy::health::site_label(&site.host, site.port);
+    let site_label = crate::proxy::health::site_label(&site.host, site.first_port());
     let proxy_ctx = ProxyCtx {
         path,
         client_ip,
@@ -329,7 +329,7 @@ fn resolve_routes_array(
     let routes_cfg = site.routes.as_ref()?;
     #[cfg(feature = "proxy")]
     let route_match = {
-        let site_label = crate::proxy::health::site_label(&site.host, site.port);
+        let site_label = crate::proxy::health::site_label(&site.host, site.first_port());
         let proxy_ctx = ProxyCtx {
             path,
             client_ip,

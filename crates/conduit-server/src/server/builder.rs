@@ -317,34 +317,40 @@ fn register_tcp_proxy_services(
             tracing::warn!("TCP site on port {:?} has no targets — skipped", site.port);
             continue;
         }
-        let port = site.port.unwrap_or(80);
-        let mut proxy = conduit_tcp::proxy::TcpProxy::new(tcp_cfg).with_port(port);
-        let addr = format!("0.0.0.0:{port}");
+        // The ports the site listens on: one, or every port of its range. All are endpoints of one service, so the
+        // site's limits stay per site, and a bare-host target is reached on the port the client connected to.
+        let claim = site
+            .port
+            .unwrap_or_else(|| crate::config::schema::SitePort::single(80));
+        let mut proxy = conduit_tcp::proxy::TcpProxy::new(tcp_cfg).with_port(claim);
+        let addrs: Vec<String> = claim.ports().map(|p| format!("0.0.0.0:{p}")).collect();
         // Written before the service takes the proxy: it needs the settings only to bind the listener.
-        let tls_settings = tcp_tls_settings(site, port)?;
-        let terminates_tls = tls_settings.is_some();
+        // `TlsSettings` is not `Clone`: the settings are built once per port of the range.
+        let terminates_tls = tcp_tls_settings(site, claim.first())?.is_some();
         // With TLS the header comes before the handshake, so the pre-TLS hook reads it (and the relay does not);
         // without TLS the relay reads it.
         let hook = match (&site.proxy_protocol, terminates_tls) {
-            (Some(pp), true) => Some(PreTlsProxyProtocol::for_tcp_site(port, pp)?),
+            (Some(pp), true) => Some(PreTlsProxyProtocol::for_tcp_site(claim, pp)?),
             (Some(pp), false) => {
                 proxy = proxy.with_proxy_protocol(pp);
                 None
             }
             (None, _) => None,
         };
-        let mut tcp_svc = ListeningService::new(format!("Conduit TCP Proxy :{port}"), proxy);
-        match tls_settings {
-            Some(settings) => tcp_svc.add_tls_with_settings(&addr, None, settings),
-            None => tcp_svc.add_tcp(&addr),
+        let mut tcp_svc = ListeningService::new(format!("Conduit TCP Proxy :{claim}"), proxy);
+        for addr in &addrs {
+            match tcp_tls_settings(site, claim.first())? {
+                Some(settings) => tcp_svc.add_tls_with_settings(addr, None, settings),
+                None => tcp_svc.add_tcp(addr),
+            }
         }
         if let Some(hook) = hook {
             tcp_svc.endpoints().set_pre_tls_callback(hook);
         }
         server.add_service(tcp_svc);
-        bound.push(port);
+        bound.extend(claim.ports());
         tracing::info!(
-            port,
+            port = %claim,
             targets = tcp_cfg.targets.join(", "),
             tls = terminates_tls,
             client_cert_required = site
@@ -395,9 +401,7 @@ fn register_http_redirect_services(
 ) -> Vec<u16> {
     let mut bound = Vec::new();
     for site in &config.sites {
-        let tls_port = site
-            .port
-            .unwrap_or(if site.tls.is_some() { 443 } else { 80 });
+        let tls_port = site.port_or(if site.tls.is_some() { 443 } else { 80 });
         if let Some(http_port) = site.tls.as_ref().and_then(|t| t.http_redirect_port) {
             let redirect = crate::server::redirect::RedirectProxy::for_sites(
                 tls_port,

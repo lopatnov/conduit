@@ -365,7 +365,7 @@ host: api.example.com # optional — virtual hosting
 
 | Field  | Type   | Default          | Description                                                    |
 | ------ | ------ | ---------------- | -------------------------------------------------------------- |
-| `port` | number | `80` / `443` ¹   | TCP port to listen on                                          |
+| `port` | number | `80` / `443` ¹   | TCP port to listen on. On a `tcp` site, a range of them as a string (`"5000-5010"`), see [TCP Proxy](#tcp-proxy) |
 | `host` | string | —                | Virtual hostname. Omit to match all `Host` headers (catch-all) |
 
 > ¹ Default port is `443` when `tls` is configured, `80` otherwise.
@@ -4155,7 +4155,7 @@ sites:
 
 | Field                 | Type     | Default       | Description                                                                                                                |
 | --------------------- | -------- | ------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `targets`             | string[] | —             | Upstream `host:port` addresses — **required**                                                                              |
+| `targets`             | string[] | —             | Upstream addresses — **required**: `host:port` (or, on a [port-range](#tcp-proxy) site, a bare host reached on the client's port) |
 | `strategy`            | string   | `round-robin` | `"round-robin"` or `"random"`                                                                                              |
 | `connectTimeoutMs`    | number   | `5000`        | Upstream connect timeout (ms)                                                                                              |
 | `maxConnections`      | number   | no limit      | Most connections open on the site at once, at least 1. A connection over it is closed at accept, before any upstream is tried |
@@ -4192,7 +4192,22 @@ sites:
 >     tcp: { targets: ["dovecot.internal:143"] }
 > ```
 
-> **Not supported on a TCP site:** UDP, port ranges, TLS **to** the upstream, and one certificate per SNI name. The upstream sees Conduit's address unless `sendProxyProtocol` is set. `ipFilter`, `rateLimit`, `basicAuth`, `apiKey`, `consumers`, `limits` and
+> **Port ranges:** on a `tcp` site, `port` may be a string range (`port: "5000-5010"`). Every port of the range
+> (at most 1024, never 0) is opened as its own listening socket — one file descriptor per port — and they all share one
+> proxy, so `maxConnections` and `maxConnectionsPerIp` count the whole site, not each port. One failed bind fails the
+> start-up naming the port. A `port` change needs a restart. On such a site a `targets` entry may be a **bare host**
+> (`"db"`, `"10.0.0.5"`, `"[::1]"`, no port): it is reached on the port the client connected to, which suits a backend
+> that uses the same numbers (an FTP passive range, game-server ports); a target with a port is always reached on it, and
+> a bare host on a single-port site is refused. Overlapping ports (two `tcp` sites, an HTTP site, the Admin API port or a
+> `httpRedirectPort` inside a range) are refused at validation. See [Port ranges](protocols.md#port-ranges-on-a-tcp-site).
+>
+> ```yaml
+> sites:
+>   - port: "30000-30010"
+>     tcp: { targets: ["ftp.internal"] }
+> ```
+
+> **Not supported on a TCP site:** UDP, TLS **to** the upstream, and one certificate per SNI name. The upstream sees Conduit's address unless `sendProxyProtocol` is set. `ipFilter`, `rateLimit`, `basicAuth`, `apiKey`, `consumers`, `limits` and
 > `middleware` next to `tcp` are refused at validation (they would be ignored). See the [guide](protocols.md#what-a-tcp-site-does-and-does-not-do).
 
 ---
