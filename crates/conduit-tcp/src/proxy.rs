@@ -74,8 +74,9 @@ enum TargetKind {
     /// config never holds one (`validate_tcp` refuses what would not work), and refusing to connect at all would
     /// turn a typo noticed in the logs into a site that serves nothing.
     Verbatim,
-    /// A bare host on a port-range site: connect to `{host}:{the port the client connected to}`.
-    BareHost,
+    /// A bare host on a port-range site, normalized by [`Target::parse`] (an IPv6 address comes bracketed, so that
+    /// joining the port keeps a valid address): connect to `{host}:{the port the client connected to}`.
+    BareHost(String),
 }
 
 /// Raw TCP proxy application.
@@ -134,7 +135,7 @@ impl TcpProxy {
                 .iter()
                 .map(|raw| TargetSpec {
                     kind: match Target::parse(raw) {
-                        Some(parsed) if parsed.is_bare_host() => TargetKind::BareHost,
+                        Some(Target::SamePort(host)) => TargetKind::BareHost(host.to_string()),
                         _ => TargetKind::Verbatim,
                     },
                     raw: raw.clone(),
@@ -207,10 +208,10 @@ impl TcpProxy {
     async fn connect_any(&self, client_port: Option<u16>) -> Option<(TcpStream, Cow<'_, str>)> {
         for idx in self.try_order() {
             let spec = &self.targets[idx];
-            let target = match spec.kind {
+            let target = match &spec.kind {
                 TargetKind::Verbatim => Cow::Borrowed(spec.raw.as_str()),
-                TargetKind::BareHost => match client_port {
-                    Some(port) => Cow::Owned(format!("{}:{port}", spec.raw)),
+                TargetKind::BareHost(host) => match client_port {
+                    Some(port) => Cow::Owned(format!("{host}:{port}")),
                     None => {
                         tracing::warn!(
                             target = %spec.raw,
@@ -604,6 +605,23 @@ mod tests {
             .await
             .expect("its own port answers");
         assert_eq!(target, format!("127.0.0.1:{p1}"));
+    }
+
+    #[tokio::test]
+    async fn a_bare_ipv6_address_is_bracketed_for_the_connect() {
+        // `Target::parse("::1")` brackets the address: the connect must use `[::1]:port`, not the raw `::1:port`,
+        // which parses as an IPv6 address with no port and reaches nothing.
+        let backend = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
+        let port = backend.local_addr().unwrap().port();
+
+        for written in ["::1", "[::1]"] {
+            let bare = make_proxy(&[written], None);
+            let (_stream, target) = bare
+                .connect_any(Some(port))
+                .await
+                .unwrap_or_else(|| panic!("{written}: the backend answers on the client's port"));
+            assert_eq!(target, format!("[::1]:{port}"), "{written}");
+        }
     }
 
     #[test]
