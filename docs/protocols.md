@@ -106,11 +106,17 @@ sites:
 ```
 
 - `port: "A-B"` opens **every port of the range**, each as its own listening socket (one file descriptor per port). The
-  range holds at most 1024 ports and must not include 0; a range on a site without `tcp` is refused. Every port of the
+  range holds at most 1024 ports and must not include 0; a range on a site without `tcp` is refused. The cap is there
+  because every port is a listening socket (a file descriptor) of its own, and a range such as `1-65535` is far more
+  likely a typo than a plan; 0 is refused because it binds an OS-assigned port that no policy or log could find again.
+  A range near the cap needs the open-files limit raised (on Linux the soft default is often 1024; see `LimitNOFILE`
+  in [Deployment](deployment.md)). Every port of the
   range is one site with one proxy, so `maxConnections` and `maxConnectionsPerIp` count the whole range, not each port.
-  A bind error fails the start-up naming the port; a port that is merely in use is warned about every second (naming it)
-  and retried for about half a minute — the site serves the ports it has bound, and the busy one, and every port after
-  it, join when it frees. A change of `port` needs a restart.
+  A port that cannot be bound does not stop Conduit: one that is in use is warned about every second (naming it) and
+  retried for about half a minute, the site serving the ports already bound meanwhile; if it never frees, or the bind
+  fails some other way, Pingora panics that site's service (a `Failed to build listeners` line naming the port), the
+  site stops listening on every port of the range, and the process keeps running, as it does for any other listener,
+  so watch for that line or health-check the ports. A change of `port` needs a restart.
 - A target written **with** a port (`db:3306`) is always reached on that port. A target written as a bare host
   (`db`, `10.0.0.5`, `[::1]`) is reached on **the port the client connected to** — that is what lets one site stand in
   front of a backend that uses the same numbers (an FTP server's passive range, game-server ports) without writing the

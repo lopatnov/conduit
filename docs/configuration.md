@@ -4194,10 +4194,15 @@ sites:
 
 > **Port ranges:** on a `tcp` site, `port` may be a string range (`port: "5000-5010"`). Every port of the range
 > (at most 1024, never 0) is opened as its own listening socket — one file descriptor per port — and they all share one
-> proxy, so `maxConnections` and `maxConnectionsPerIp` count the whole site, not each port. A bind error fails the
-> start-up naming the port; a port that is merely in use (another process holds it) is warned about every second, naming
-> it, and retried for about half a minute — the site serves the ports it has bound, the busy one and every port after it
-> join when it frees, and the start-up fails if it does not. A `port` change needs a restart. On such a site a `targets`
+> proxy, so `maxConnections` and `maxConnectionsPerIp` count the whole site, not each port. A port that cannot be bound does not stop Conduit: one that is in use is warned about every second (naming it) and
+> retried for about half a minute, the site serving the ports already bound meanwhile; if it never frees, or the bind
+> fails some other way, Pingora panics that site's service (a `Failed to build listeners` line naming the port), the
+> site stops listening on every port of the range, and the process keeps running, as it does for any other listener,
+> so watch for that line or health-check the ports.
+> The cap is there because every port is a listening socket (a file descriptor) of its own, and a range such as
+> `1-65535` is far more likely a typo than a plan; 0 is refused because it binds an OS-assigned port that no policy or
+> log could find again. A range near the cap needs the open-files limit raised (on Linux the soft default is often
+> 1024; see `LimitNOFILE` in [Deployment](deployment.md)). A `port` change needs a restart. On such a site a `targets`
 > entry may be a **bare host**
 > (`"db"`, `"10.0.0.5"`, `"[::1]"`, no port): it is reached on the port the client connected to, which suits a backend
 > that uses the same numbers (an FTP passive range, game-server ports); a target with a port is always reached on it, and
