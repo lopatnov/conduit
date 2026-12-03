@@ -1,7 +1,7 @@
 //! Checks that span more than one site: port conflicts, duplicate `host:port`, the HTTP-redirect
 //! port collision and the multiple-Redis-URLs warning.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::ValidationError;
 
@@ -15,7 +15,7 @@ use conduit_config_core::scheme::is_redis_url;
 use conduit_auth_forward::validate::AdminEndpoint;
 
 use crate::config::defaults::DEFAULT_ADMIN_BIND;
-use crate::config::schema::{AppConfig, ProxyProtocolConfig, SiteConfig};
+use crate::config::schema::{AppConfig, ProxyProtocolConfig, SiteConfig, SitePort};
 
 /// Warn (advisory, not fatal) when more than one distinct `redis://`/`rediss://`
 /// URL is configured across every site/route/consumer `rateLimit.store` in the
@@ -87,31 +87,52 @@ fn collect_redis_stores(site: &SiteConfig, out: &mut Vec<String>) {
 }
 
 pub(super) fn effective_port(site: &SiteConfig) -> u16 {
-    site.port
-        .unwrap_or(if site.tls.is_some() { 443 } else { 80 })
+    site.port_or(if site.tls.is_some() { 443 } else { 80 })
+}
+
+/// The ports a `tcp` site claims on the OS: its whole range, or its one port (80 when it names none).
+pub(super) fn tcp_claim(site: &SiteConfig) -> SitePort {
+    site.port.unwrap_or_else(|| SitePort::single(80))
+}
+
+/// The ports every `tcp` site claims, in site order.
+fn tcp_claims(config: &AppConfig) -> Vec<(SitePort, usize)> {
+    config
+        .sites
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.tcp.is_some())
+        .map(|(i, s)| (tcp_claim(s), i))
+        .collect()
 }
 
 fn check_tcp_site_port_conflicts(
     i: usize,
-    port: u16,
-    tcp_ports: &mut HashMap<u16, usize>,
-    seen: &HashMap<(String, u16), usize>,
+    claim: SitePort,
+    claims: &[(SitePort, usize)],
+    seen: &BTreeMap<(String, u16), usize>,
     errors: &mut Vec<ValidationError>,
 ) {
-    if let Some(prev) = tcp_ports.insert(port, i) {
-        errors.push(ValidationError::new(
-            format!("sites[{i}].port"),
-            format!("Port {port} is already used by a TCP proxy site at sites[{prev}]"),
-        ));
+    for (prev, j) in claims {
+        if prev.overlaps(claim) {
+            let detail = if prev.is_range() || claim.is_range() {
+                format!(" (port {prev})")
+            } else {
+                String::new()
+            };
+            errors.push(ValidationError::new(
+                format!("sites[{i}].port"),
+                format!("Port {claim} is already used by a TCP proxy site at sites[{j}]{detail}"),
+            ));
+        }
     }
-    for key in seen.keys().filter(|(_, p)| *p == port) {
-        errors.push(ValidationError::new(
-            format!("sites[{i}].port"),
-            format!(
-                "TCP proxy port {port} conflicts with HTTP site '{}:{port}'",
-                key.0
-            ),
-        ));
+    for (host, port) in seen.keys() {
+        if claim.contains(*port) {
+            errors.push(ValidationError::new(
+                format!("sites[{i}].port"),
+                format!("TCP proxy port {claim} conflicts with HTTP site '{host}:{port}'"),
+            ));
+        }
     }
 }
 
@@ -119,15 +140,22 @@ fn check_http_site_port_conflicts(
     i: usize,
     site: &SiteConfig,
     port: u16,
-    tcp_ports: &HashMap<u16, usize>,
-    seen: &mut HashMap<(String, u16), usize>,
+    claims: &[(SitePort, usize)],
+    seen: &mut BTreeMap<(String, u16), usize>,
     errors: &mut Vec<ValidationError>,
 ) {
-    if let Some(tcp_idx) = tcp_ports.get(&port) {
-        errors.push(ValidationError::new(
-            format!("sites[{i}].port"),
-            format!("Port {port} is already used by a TCP proxy site at sites[{tcp_idx}]"),
-        ));
+    for (claim, j) in claims {
+        if claim.contains(port) {
+            let detail = if claim.is_range() {
+                format!(" (port {claim})")
+            } else {
+                String::new()
+            };
+            errors.push(ValidationError::new(
+                format!("sites[{i}].port"),
+                format!("Port {port} is already used by a TCP proxy site at sites[{j}]{detail}"),
+            ));
+        }
     }
     let host = site.host.clone().unwrap_or_else(|| "*".to_string());
     if let Some(prev) = seen.insert((host.clone(), port), i) {
@@ -142,17 +170,24 @@ pub(super) fn validate_no_duplicate_host_port(
     config: &AppConfig,
     errors: &mut Vec<ValidationError>,
 ) {
-    // Track ports claimed by TCP proxy sites — TCP binds the OS port regardless of host,
-    // so no other site (HTTP or TCP) may use the same port number.
-    let mut tcp_ports: HashMap<u16, usize> = HashMap::new();
-    let mut seen: HashMap<(String, u16), usize> = HashMap::new();
+    // Ports claimed by TCP proxy sites — TCP binds the OS ports regardless of host, so no other site
+    // (HTTP or TCP) may use a port inside a claimed range.
+    let mut tcp_claims: Vec<(SitePort, usize)> = Vec::new();
+    let mut seen: BTreeMap<(String, u16), usize> = BTreeMap::new();
 
     for (i, site) in config.sites.iter().enumerate() {
-        let port = effective_port(site);
         if site.tcp.is_some() {
-            check_tcp_site_port_conflicts(i, port, &mut tcp_ports, &seen, errors);
+            check_tcp_site_port_conflicts(i, tcp_claim(site), &tcp_claims, &seen, errors);
+            tcp_claims.push((tcp_claim(site), i));
         } else {
-            check_http_site_port_conflicts(i, site, port, &tcp_ports, &mut seen, errors);
+            check_http_site_port_conflicts(
+                i,
+                site,
+                effective_port(site),
+                &tcp_claims,
+                &mut seen,
+                errors,
+            );
         }
     }
 }
@@ -269,7 +304,46 @@ pub(super) fn validate_global(config: &AppConfig, errors: &mut Vec<ValidationErr
     }
 }
 
+/// A `tcp` site binds its ports before the Admin API binds its own: a range that contains the admin
+/// port would make the start-up fail (or, reordered, steal the port), so it is refused here.
+pub(super) fn validate_admin_port_free(config: &AppConfig, errors: &mut Vec<ValidationError>) {
+    // The Admin HTTP server binds only when `global.admin.bind` is set (`run_server` in `server/builder.rs`,
+    // `AdminApiService::started` in `admin/api.rs`); without `bind` (or on ephemeral port `0`) nothing claims
+    // that port on the host.
+    let Some(bind) = config
+        .global
+        .as_ref()
+        .and_then(|g| g.admin.as_ref())
+        .and_then(|a| a.bind.as_deref())
+    else {
+        return;
+    };
+    let Some(AdminEndpoint { port, .. }) = split_bind(bind) else {
+        return;
+    };
+    if port == 0 {
+        return;
+    }
+    for (claim, i) in tcp_claims(config) {
+        if claim.contains(port) {
+            let message = if claim.is_range() {
+                format!(
+                    "the Admin API port {port} is inside the TCP proxy port range {claim}: the Admin API could not bind. \
+                     Move the range or set global.admin.bind to a port outside it"
+                )
+            } else {
+                format!(
+                    "the Admin API port {port} is already claimed by this TCP proxy site: the Admin API could not bind. \
+                     Move the site's port or set global.admin.bind to another port"
+                )
+            };
+            errors.push(ValidationError::new(format!("sites[{i}].port"), message));
+        }
+    }
+}
+
 pub(super) fn validate_http_redirect_ports(config: &AppConfig, errors: &mut Vec<ValidationError>) {
+    let claims = tcp_claims(config);
     let mut seen: HashMap<u16, usize> = HashMap::new();
     for (i, site) in config.sites.iter().enumerate() {
         if let Some(tls) = &site.tls {
@@ -282,6 +356,17 @@ pub(super) fn validate_http_redirect_ports(config: &AppConfig, errors: &mut Vec<
                              sites[{prev}].tls.httpRedirectPort"
                         ),
                     ));
+                }
+                for (claim, j) in &claims {
+                    if claim.contains(port) {
+                        errors.push(ValidationError::new(
+                            format!("sites[{i}].tls.httpRedirectPort"),
+                            format!(
+                                "HTTP redirect port {port} is inside the TCP proxy port {claim} of sites[{j}]: \
+                                 both would bind it"
+                            ),
+                        ));
+                    }
                 }
             }
         }

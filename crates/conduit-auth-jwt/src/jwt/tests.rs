@@ -11,7 +11,7 @@ mod jwks;
 mod jwks_refresh;
 
 fn make_hs256_token(secret: &str, claims: serde_json::Value) -> String {
-    let key = EncodingKey::from_secret(secret.as_bytes());
+    let key = EncodingKey::from_secret(secret.as_bytes()).unwrap();
     encode(&Header::new(Algorithm::HS256), &claims, &key).unwrap()
 }
 
@@ -59,6 +59,26 @@ fn valid_hs256_token_allowed() {
     assert!(matches!(
         check_jwt(&cfg, "/api", Some(&format!("Bearer {token}"))),
         JwtCheckResult::Allowed
+    ));
+}
+
+#[test]
+fn an_empty_hs256_secret_denies_even_a_token_signed_with_the_empty_key() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    // Anyone can sign with an empty HMAC key. jsonwebtoken 12 refuses to build one, so the token is signed by hand.
+    let head = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+    let body =
+        URL_SAFE_NO_PAD.encode(json!({ "sub": "attacker", "exp": exp_future() }).to_string());
+    let signing_input = format!("{head}.{body}");
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, b"");
+    let sig = URL_SAFE_NO_PAD.encode(aws_lc_rs::hmac::sign(&key, signing_input.as_bytes()));
+    let cfg = JwtAuthConfig {
+        secret: Some(String::new()),
+        ..Default::default()
+    };
+    assert!(matches!(
+        check_jwt(&cfg, "/api", Some(&format!("Bearer {signing_input}.{sig}"))),
+        JwtCheckResult::Denied { .. }
     ));
 }
 

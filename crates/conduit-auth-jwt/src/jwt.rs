@@ -150,8 +150,9 @@ pub(crate) fn extract_bearer(auth_header: Option<&str>) -> Option<&str> {
 
 fn validate_token(cfg: &JwtAuthConfig, token: &str) -> Result<(), &'static str> {
     if let Some(secret) = &cfg.secret {
-        // HS256 path
-        let key = DecodingKey::from_secret(secret.as_bytes());
+        // HS256 path. jsonwebtoken 12 refuses an empty HMAC key: such a key would "verify" a token anyone can sign.
+        let key = DecodingKey::from_secret(secret.as_bytes())
+            .map_err(|_| "jwtAuth misconfigured: the HS256 secret is empty")?;
         let mut v = Validation::new(Algorithm::HS256);
         configure_validation(&mut v, cfg);
         decode::<serde_json::Value>(token, &key, &v).map_err(|_| "invalid HS256 token")?;

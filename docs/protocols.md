@@ -5,7 +5,7 @@ Conduit has two ways to carry a protocol, and the first question for any protoco
 | Mode | What Conduit does | Pick it when | Configured as |
 | ---- | ----------------- | ------------ | ------------- |
 | **HTTP** | Parses the request, runs the [filter chain](../README.md) (IP filter, rate limit, auth, scripts…), routes by host and path, load-balances, retries, caches. | The protocol is carried by HTTP: SSE, WebSocket, gRPC, GraphQL, HLS, WebRTC signalling. | `proxy:` or `static:` on a site |
-| **TCP** | Relays bytes in both directions. Never looks inside; none of the HTTP features apply. Needs `--features tcp`. | Anything else on a TCP port: databases, brokers, mail, FTP, SSH, RTMP. | `tcp:` on a site, one port per site |
+| **TCP** | Relays bytes in both directions. Never looks inside; none of the HTTP features apply. Needs `--features tcp`. | Anything else on a TCP port: databases, brokers, mail, FTP, SSH, RTMP. | `tcp:` on a site, one port or a range per site |
 
 | Protocol | Mode | What you set | Tested by |
 | -------- | ---- | ------------ | --------- |
@@ -59,7 +59,7 @@ a site of their own. Do not list a primary and a replica together: Conduit does 
   at once, before any upstream is tried. Neither is set by default (the operating system's limit on open files still applies).
   A connection that has been quiet in **both** directions for `idleTimeoutSecs` is closed: 3600 (one hour) by default, `0` for
   never. A long-lived idle connection (an SSH session left open, a database pool) needs a larger value or `0`.
-- No UDP. Port ranges are not supported: one `sites` entry is one port.
+- No UDP. One `sites` entry is one port, or on a TCP site a range of them (see [Port ranges](#port-ranges-on-a-tcp-site)).
 - Several upstreams are load-balanced per **connection**, not per message, and a target that fails to connect is passed
   over for a few seconds (see [TCP Proxy](configuration.md#tcp-proxy)). A connection that is already relayed is never
   moved. For a database that means Conduit balances connections, not queries; it knows nothing of primary or replica roles.
@@ -96,6 +96,38 @@ sites:
 
 Shown by `tests/tcp_tls.rs` (real TLS client: decrypted relay, plaintext refused, client certificates, header then handshake)
 and `scripts/e2e/tcp-tls.sh` (Python TLS client and a plaintext echo upstream in the Docker network).
+
+### Port ranges on a TCP site
+
+```yaml
+sites:
+  - port: "30000-30010"          # a range is written as a string; a plain number stays a number
+    tcp: {targets: ["ftp.internal"]}   # no port: the upstream is reached on the port the client connected to
+```
+
+- `port: "A-B"` opens **every port of the range**, each as its own listening socket (one file descriptor per port). The
+  range holds at most 1024 ports and must not include 0; a range on a site without `tcp` is refused. The cap is there
+  because every port is a listening socket (a file descriptor) of its own, and a range such as `1-65535` is far more
+  likely a typo than a plan; 0 is refused because it binds an OS-assigned port that no policy or log could find again.
+  A range near the cap needs the open-files limit raised (on Linux the soft default is often 1024; see `LimitNOFILE`
+  in [Deployment](deployment.md)). Every port of the
+  range is one site with one proxy, so `maxConnections` and `maxConnectionsPerIp` count the whole range, not each port.
+  A port that cannot be bound does not stop Conduit: one that is in use is warned about every second (naming it) and
+  retried for about half a minute, during which the site relays nothing (the ports already bound accept connections
+  that then hang, until every bind has succeeded); if it never frees, or the bind
+  fails some other way, Pingora panics that site's service (a `Failed to build listeners` line naming the port), the
+  site stops listening on every port of the range, and the process keeps running, as it does for any other listener,
+  so watch for that line or health-check the ports. A change of `port` needs a restart.
+- A target written **with** a port (`db:3306`) is always reached on that port. A target written as a bare host
+  (`db`, `10.0.0.5`, `[::1]`) is reached on **the port the client connected to** — that is what lets one site stand in
+  front of a backend that uses the same numbers (an FTP server's passive range, game-server ports) without writing the
+  host once per port. A bare host is only valid on a range site: on a single-port site it is refused as a forgotten port.
+- Overlapping ports are refused at validation: a range against another range or single port of a `tcp` site, an HTTP site
+  on a port inside a range, and the Admin API port or a `httpRedirectPort` inside a range.
+
+Shown by `tests/tcp_port_ranges.rs` (real server: every port of a range answers, validation refusals) and
+`scripts/e2e/tcp-port-ranges.sh` (a backend container listening on the same numbers as the
+Conduit container's range, so a bare-host target is reached on the port the client connected to).
 
 ## Server-Sent Events (SSE)
 
@@ -363,7 +395,8 @@ sites:
 On the FTP server set the passive address to the Conduit host and a small passive range (for vsftpd: `pasv_address`,
 `pasv_min_port`, `pasv_max_port`). The test does exactly that (server announces `app.test:2122`, Conduit has a site on
 2122) and lists a directory with `ftplib`. **Active mode** (the server connects back to the client) does not work through
-a proxy. SFTP is not FTP: see below.
+a proxy. SFTP is not FTP: see below. A [port range](#port-ranges-on-a-tcp-site) with a bare-host target stands in for the
+one-site-per-port list when the backend uses the same passive numbers.
 
 ## SFTP and SSH
 
@@ -388,6 +421,5 @@ These are gaps rather than choices; each is a candidate feature:
   works, see [TLS on a TCP site](#tls-on-a-tcp-site)).
 - Writing the PROXY protocol to an HTTP upstream (receiving it works on plain HTTP, TLS and `tcp` sites, see
   [PROXY protocol](configuration.md#proxy-protocol)).
-- Port ranges (FTP passive ports need one site each).
 - Active health probes that speak h2c or TLS (a TLS upstream is probed by connecting only), or a TCP-level probe for TCP sites.
 - A per-route custom CA for `upstreamTls` (only `verify: false` or the process-wide roots: the system store, or the file in `SSL_CERT_FILE`). The host needs a non-empty root store even with `verify: false`; see [Upstream TLS verification](configuration.md#upstream-tls-verification).

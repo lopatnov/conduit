@@ -37,7 +37,7 @@ pub(super) async fn upstreams_handler(State(state): State<Arc<AppState>>) -> Jso
     let mut routes: Vec<Value> = Vec::new();
 
     for site in &config.sites {
-        let label = make_site_label(&site.host, site.port);
+        let label = make_site_label(&site.host, site.first_port());
 
         // Single-target proxy shortcut — no route map, just one URL.
         if let Some(ProxyConfig::Single(url)) = &site.proxy {

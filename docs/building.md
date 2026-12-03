@@ -8,7 +8,7 @@
   every member crate). `--features kubernetes` needs **1.95** (kube 5.1;
   `crates/conduit-k8s` overrides its own `rust-version`) and `--features wasm`
   (and so `full`) needs **1.97** — `crates/conduit-plugin-wasm` overrides its
-  own `rust-version` for wasmtime 50's floor. CI's main jobs build on current
+  own `rust-version` for wasmtime 51's floor. CI's main jobs build on current
   `stable`, which is ahead of all three; the `msrv` CI job checks the default
   and `standard` builds on the 1.89 floor, and `msrv-k8s` the `kubernetes` build on 1.95. Running the test suite needs a newer toolchain than
   1.89 (a dev-dependency, `serial_test 4`, requires 1.93.1). The MSRV numbers
@@ -182,7 +182,10 @@ cost of a request. The `conduit` binary uses **mimalloc in its `secure` mode** b
 `default` and in every bundle): guard pages around allocator metadata, encoded free lists, randomised allocation addresses and double-free detection, which make
 a heap overflow or a use-after-free much harder to turn into code execution. That matters because the process also holds
 C libraries (`aws-lc`, `wasmtime`, `rhai`'s dependencies) and some `unsafe`. Two other choices exist, and each applies to
-the binary only: a program that embeds the `conduit` library keeps its own allocator.
+the binary only: a program that embeds the `conduit` library keeps its own allocator. The benchmark
+(`benches/logging_phase_labels.rs`, which measures owned `String`s against borrowed `&str`s) and the integration-test
+binaries of the root package run on mimalloc too, so they measure and are exercised by what ships; a build with
+`--no-default-features` puts them back on the system allocator.
 
 ```bash
 cargo build --release                                        # mimalloc, secure mode (default)

@@ -3,12 +3,19 @@
 use conduit_config_core::validation::ValidationError;
 
 use crate::config::{ProxyProtocolConfig, TcpConfig};
+use crate::target::Target;
 
-/// Validate the `targets` of a TCP proxy site (`tcp: { targets: [..] }`).
+/// Validate the `targets` of a TCP proxy site (`tcp: { targets: [..] }`). `port_is_range` says the site listens on a port
+/// range, the only place a target may be a bare host (see [`Target`]).
 ///
 /// The combination checks that need the whole site (`tcp` next to `proxy` or `static`) stay in the root crate's
 /// `config::validate`, which calls this first, so the order of the reported errors is unchanged.
-pub fn validate_tcp(tcp: &TcpConfig, prefix: &str, errors: &mut Vec<ValidationError>) {
+pub fn validate_tcp(
+    tcp: &TcpConfig,
+    port_is_range: bool,
+    prefix: &str,
+    errors: &mut Vec<ValidationError>,
+) {
     if tcp.targets.is_empty() {
         errors.push(ValidationError::new(
             format!("{prefix}.tcp.targets"),
@@ -39,34 +46,43 @@ pub fn validate_tcp(tcp: &TcpConfig, prefix: &str, errors: &mut Vec<ValidationEr
         }
     }
     for (i, t) in tcp.targets.iter().enumerate() {
-        // Targets must be "host:port" — no URL scheme.
+        let at = format!("{prefix}.tcp.targets[{i}]");
+        // Targets are "host:port" (or, on a port-range site, a bare host) — no URL scheme.
         if ["http://", "https://", "ws://", "wss://"]
             .iter()
             .any(|scheme| t.starts_with(scheme))
         {
             errors.push(ValidationError::new(
-                format!("{prefix}.tcp.targets[{i}]"),
+                at,
                 format!("TCP target \"{t}\" must be a plain host:port — no http:// prefix"),
             ));
-        } else {
-            // Validate host:port using SocketAddr parsing (handles IPv4 and IPv6).
-            let valid = t.parse::<std::net::SocketAddr>().is_ok()
-                || t.rsplit_once(':')
-                    .map(|(host, port)| {
-                        !host.is_empty()
-                            && !port.is_empty()
-                            && port.chars().all(|c| c.is_ascii_digit())
-                    })
-                    .unwrap_or(false);
-            if !valid {
+            continue;
+        }
+        match Target::parse(t) {
+            Some(target) if target.is_bare_host() && !port_is_range => {
                 errors.push(ValidationError::new(
-                    format!("{prefix}.tcp.targets[{i}]"),
+                    at,
                     format!(
-                        "TCP target \"{t}\" must include a port, e.g. \"host:3306\" \
-                         or \"[::1]:3306\" for IPv6"
+                        "TCP target \"{t}\" must include a port, e.g. \"host:3306\". A host without a port is only for a \
+                         site with a port range (port: \"5000-5010\"), where it is reached on the port the client connected to"
                     ),
                 ));
             }
+            Some(_) => {}
+            None => errors.push(ValidationError::new(
+                at,
+                if port_is_range {
+                    format!(
+                        "TCP target \"{t}\" must be \"host:3306\" (or \"[::1]:3306\" for IPv6), or a host alone \
+                         (\"host\", \"[::1]\") to use the port the client connected to"
+                    )
+                } else {
+                    format!(
+                        "TCP target \"{t}\" must include a port, e.g. \"host:3306\" \
+                         or \"[::1]:3306\" for IPv6"
+                    )
+                },
+            )),
         }
     }
 }
@@ -147,7 +163,7 @@ mod tests {
             ..TcpConfig::default()
         };
         let mut errors = Vec::new();
-        validate_tcp(&tcp, "sites[0]", &mut errors);
+        validate_tcp(&tcp, false, "sites[0]", &mut errors);
         errors
     }
 
@@ -159,7 +175,7 @@ mod tests {
             ..TcpConfig::default()
         };
         let mut errors = Vec::new();
-        validate_tcp(&tcp, "sites[0]", &mut errors);
+        validate_tcp(&tcp, false, "sites[0]", &mut errors);
         errors
     }
 
@@ -202,6 +218,44 @@ mod tests {
             assert!(errors[0].message.contains("plain host:port"), "{target}");
         }
         assert!(errors_for(&["db:5432"]).is_empty());
+    }
+
+    fn range_errors_for(targets: &[&str]) -> Vec<ValidationError> {
+        let tcp = TcpConfig {
+            targets: targets.iter().map(|t| (*t).to_owned()).collect(),
+            ..Default::default()
+        };
+        let mut errors = Vec::new();
+        validate_tcp(&tcp, true, "sites[0]", &mut errors);
+        errors
+    }
+
+    #[test]
+    fn a_bare_host_is_only_for_a_port_range_site() {
+        for t in ["db", "10.0.0.5", "[::1]", "::1"] {
+            let single = errors_for(&[t]);
+            assert_eq!(single.len(), 1, "{t}: a single-port site needs the port");
+            assert!(
+                single[0]
+                    .message
+                    .contains("only for a site with a port range"),
+                "{t}"
+            );
+            assert!(
+                range_errors_for(&[t]).is_empty(),
+                "{t}: on a range it takes the client's port"
+            );
+        }
+    }
+
+    #[test]
+    fn a_target_with_its_own_port_is_fine_on_both_and_junk_is_not() {
+        assert!(errors_for(&["db:3306", "[::1]:3306"]).is_empty());
+        assert!(range_errors_for(&["db:3306", "[::1]:3306", "db"]).is_empty());
+        for t in ["3306", "db:", "db:99999", "a:b:80", "http://db"] {
+            assert_eq!(errors_for(&[t]).len(), 1, "{t}");
+            assert_eq!(range_errors_for(&[t]).len(), 1, "{t}");
+        }
     }
 
     fn pp(sources: &[&str], timeout: Option<u64>, max: Option<usize>) -> Vec<ValidationError> {

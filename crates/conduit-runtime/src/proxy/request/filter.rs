@@ -217,7 +217,7 @@ impl ConduitProxy {
             let site_label: String = match site {
                 Some(s) => {
                     let host = s.host.as_deref().unwrap_or("*");
-                    let port = s.port.unwrap_or(80);
+                    let port = s.port_or(80);
                     format!("{host}:{port}")
                 }
                 None => "*".to_owned(),

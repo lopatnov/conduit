@@ -367,7 +367,7 @@ securityHeaders:
         let path = dir.path().join("conduit.yml");
         std::fs::write(&path, "port: 3000\n").unwrap();
         let cfg = load_config(&path).expect("should parse .yml");
-        assert_eq!(cfg.sites[0].port, Some(3000));
+        assert_eq!(cfg.sites[0].first_port(), Some(3000));
     }
 
     #[test]
@@ -382,7 +382,7 @@ securityHeaders:
     #[test]
     fn yaml_single_site_form() {
         let cfg = from_yaml("port: 8080\n").expect("parse");
-        assert_eq!(cfg.sites[0].port, Some(8080));
+        assert_eq!(cfg.sites[0].first_port(), Some(8080));
     }
 
     #[test]
@@ -390,15 +390,15 @@ securityHeaders:
         let yaml = "- port: 8080\n- port: 8081\n";
         let cfg = from_yaml(yaml).expect("parse");
         assert_eq!(cfg.sites.len(), 2);
-        assert_eq!(cfg.sites[0].port, Some(8080));
-        assert_eq!(cfg.sites[1].port, Some(8081));
+        assert_eq!(cfg.sites[0].first_port(), Some(8080));
+        assert_eq!(cfg.sites[1].first_port(), Some(8081));
     }
 
     #[test]
     fn yaml_full_form_with_global() {
         let yaml = "global:\n  workers: 4\nsites:\n  - port: 9000\n";
         let cfg = from_yaml(yaml).expect("parse");
-        assert_eq!(cfg.sites[0].port, Some(9000));
+        assert_eq!(cfg.sites[0].first_port(), Some(9000));
         assert!(cfg.global.is_some());
     }
 
@@ -475,7 +475,7 @@ securityHeaders:
         let result = from_yaml("port: 9090\n");
         assert!(result.is_ok(), "valid YAML must parse: {:?}", result);
         let cfg = result.unwrap();
-        assert_eq!(cfg.sites[0].port, Some(9090));
+        assert_eq!(cfg.sites[0].first_port(), Some(9090));
     }
 
     #[test]
@@ -490,16 +490,16 @@ securityHeaders:
     fn normalize_sites_array_preserves_order() {
         let sites = vec![
             SiteConfig {
-                port: Some(8080),
+                port: Some(8080u16.into()),
                 ..Default::default()
             },
             SiteConfig {
-                port: Some(8081),
+                port: Some(8081u16.into()),
                 ..Default::default()
             },
         ];
         let out = normalize(ConfigFile::Sites(sites));
-        assert_eq!(out.sites[0].port, Some(8080));
-        assert_eq!(out.sites[1].port, Some(8081));
+        assert_eq!(out.sites[0].first_port(), Some(8080));
+        assert_eq!(out.sites[1].first_port(), Some(8081));
     }
 }

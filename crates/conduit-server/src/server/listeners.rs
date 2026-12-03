@@ -56,9 +56,7 @@ fn classify_site_port(
         return;
     }
 
-    let port = site
-        .port
-        .unwrap_or(if site.tls.is_some() { 443 } else { 80 });
+    let port = site.port_or(if site.tls.is_some() { 443 } else { 80 });
     let enable_h2 = site.http2.is_some();
 
     let Some(tls_cfg) = &site.tls else {

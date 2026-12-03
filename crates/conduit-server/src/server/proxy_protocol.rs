@@ -50,9 +50,7 @@ pub(super) fn hooks_for_sites(
         let Some(pp) = &site.proxy_protocol else {
             continue;
         };
-        let port = site
-            .port
-            .unwrap_or(if site.tls.is_some() { 443 } else { 80 });
+        let port = site.port_or(if site.tls.is_some() { 443 } else { 80 });
         // Port 0 binds an OS-assigned port that no connection's local port could look up here: refused, as in `validate`.
         anyhow::ensure!(
             port != 0,
@@ -83,15 +81,20 @@ pub(super) struct PreTlsProxyProtocol {
 
 impl PreTlsProxyProtocol {
     /// The callback for one `tcp` site that terminates TLS: the header comes before the handshake, so the relay (which
-    /// only sees the decrypted bytes) cannot read it. The site is its own listener, so the callback has one port.
+    /// only sees the decrypted bytes) cannot read it. The site is its own listener, so the callback has the site's
+    /// ports — one, or every port of its range, all with the same policy.
     #[cfg(feature = "tcp")]
-    pub(super) fn for_tcp_site(port: u16, pp: &ProxyProtocolConfig) -> anyhow::Result<Arc<Self>> {
+    pub(super) fn for_tcp_site(
+        port: impl Into<crate::config::schema::SitePort>,
+        pp: &ProxyProtocolConfig,
+    ) -> anyhow::Result<Arc<Self>> {
+        let port = port.into();
         anyhow::ensure!(
-            port != 0,
+            !port.contains(0),
             "a tcp site has proxyProtocol on port 0, which binds a port the policy cannot be found by"
         );
         Ok(Arc::new(Self {
-            ports: HashMap::from([(port, pp.clone())]),
+            ports: port.ports().map(|p| (p, pp.clone())).collect(),
         }))
     }
 

@@ -108,12 +108,12 @@ mod tests {
             sites: vec![
                 SiteConfig {
                     host: Some("a.example.com".to_owned()),
-                    port: Some(8080),
+                    port: Some(8080u16.into()),
                     ..Default::default()
                 },
                 SiteConfig {
                     host: Some("a.example.com".to_owned()),
-                    port: Some(8080),
+                    port: Some(8080u16.into()),
                     ..Default::default()
                 },
             ],
@@ -125,7 +125,7 @@ mod tests {
     fn check_config_update_accepts_a_valid_config() {
         let cfg = AppConfig {
             sites: vec![SiteConfig {
-                port: Some(8080),
+                port: Some(8080u16.into()),
                 ..Default::default()
             }],
             ..Default::default()
@@ -168,7 +168,7 @@ mod tests {
     fn one_site(port: u16) -> AppConfig {
         AppConfig {
             sites: vec![SiteConfig {
-                port: Some(port),
+                port: Some(port.into()),
                 ..Default::default()
             }],
             ..Default::default()

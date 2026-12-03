@@ -20,7 +20,7 @@ use conduit_upload::validate::validate_upload;
 use super::auth::validate_api_key;
 use super::tls::{validate_acme_host, validate_tls};
 
-use crate::config::schema::{ProxyRouteTarget, SiteConfig, TcpConfig};
+use crate::config::schema::{ProxyRouteTarget, SiteConfig, SitePort, TcpConfig};
 
 /// `admin`: where the Admin API listens, which a forwardAuth URL must not point at.
 pub(super) fn validate_site(
@@ -29,11 +29,51 @@ pub(super) fn validate_site(
     prefix: &str,
     errors: &mut Vec<ValidationError>,
 ) {
+    validate_site_port(site, prefix, errors);
     validate_site_transport(site, prefix, errors);
     validate_site_routing(site, prefix, errors);
     validate_site_request_handling(site, prefix, errors);
     validate_site_auth(site, admin, prefix, errors);
     validate_site_limits(site, prefix, errors);
+}
+
+/// The `port` itself: a range is only for a `tcp` site, and what would not bind or could not be
+/// looked back up by port (`0`, an inverted range, one over [`SitePort::MAX_RANGE`]) is refused.
+fn validate_site_port(site: &SiteConfig, prefix: &str, errors: &mut Vec<ValidationError>) {
+    let Some(port) = site.port else {
+        return;
+    };
+    if port.is_range() && site.tcp.is_none() {
+        errors.push(ValidationError::new(
+            format!("{prefix}.port"),
+            "a port range is only for a tcp site: an HTTP site listens on one port",
+        ));
+    }
+    if port.is_inverted() {
+        errors.push(ValidationError::new(
+            format!("{prefix}.port"),
+            format!(
+                "the port range {port} runs backwards (the first port is above the last) and holds no port"
+            ),
+        ));
+    }
+    if port.count() > SitePort::MAX_RANGE {
+        errors.push(ValidationError::new(
+            format!("{prefix}.port"),
+            format!(
+                "the port range {port} holds {} ports, more than the limit of {}: each port is a listening \
+                 socket (a file descriptor) of its own, and a range like \"1-65535\" is most likely a typo",
+                port.count(),
+                SitePort::MAX_RANGE
+            ),
+        ));
+    }
+    if port.contains(0) && port.is_range() {
+        errors.push(ValidationError::new(
+            format!("{prefix}.port"),
+            "a port range must not include 0: it binds an OS-assigned port that no policy or log could find again",
+        ));
+    }
 }
 
 /// `tls` / `tcp`.
@@ -49,7 +89,7 @@ fn validate_site_transport(site: &SiteConfig, prefix: &str, errors: &mut Vec<Val
         validate_proxy_protocol(pp, prefix, errors);
         // HTTP and TLS listeners find their policy by the local port. Port 0 binds an OS-assigned port, so the required
         // header policy would not match (fail open). Plain TCP proxy sites read their policy from the site directly.
-        if site.tcp.is_none() && site.port == Some(0) {
+        if site.tcp.is_none() && site.first_port() == Some(0) {
             errors.push(ValidationError::new(
                 format!("{prefix}.port"),
                 "proxyProtocol needs a fixed port: port 0 binds an OS-assigned port, so the PROXY protocol policy cannot match it",
@@ -168,7 +208,7 @@ fn validate_tcp_site_tls(site: &SiteConfig, prefix: &str, errors: &mut Vec<Valid
     }
     // The header is read in a hook before the handshake and its policy is found by the local port: port 0 would refuse to
     // start (fail closed), which `validate` should say first.
-    if site.port == Some(0) && site.proxy_protocol.is_some() {
+    if site.first_port() == Some(0) && site.proxy_protocol.is_some() {
         errors.push(ValidationError::new(
             format!("{prefix}.port"),
             "proxyProtocol on a tcp site with tls needs a fixed port: port 0 binds an OS-assigned port, so the PROXY protocol policy cannot match it",
@@ -183,7 +223,12 @@ fn validate_tcp_site(
     prefix: &str,
     errors: &mut Vec<ValidationError>,
 ) {
-    validate_tcp(tcp, prefix, errors);
+    validate_tcp(
+        tcp,
+        site.port.is_some_and(SitePort::is_range),
+        prefix,
+        errors,
+    );
     validate_tcp_site_tls(site, prefix, errors);
     // TCP sites cannot be combined with HTTP features.
     if site.proxy.is_some() {

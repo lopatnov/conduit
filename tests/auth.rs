@@ -516,7 +516,7 @@ fn make_jwt(secret: &str, exp_offset_secs: i64) -> String {
         .as_secs() as i64;
     let exp = (now + exp_offset_secs) as u64;
     let claims = json!({ "sub": "testuser", "exp": exp });
-    let key = EncodingKey::from_secret(secret.as_bytes());
+    let key = EncodingKey::from_secret(secret.as_bytes()).unwrap();
     encode(&Header::new(Algorithm::HS256), &claims, &key).unwrap()
 }
 
@@ -1814,7 +1814,7 @@ mod consumers_tests {
             .as_secs() as i64
             + 3600;
         let claims = json!({ "sub": "alice-sub", "exp": exp });
-        let key = jsonwebtoken::EncodingKey::from_secret(secret.as_bytes());
+        let key = jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).unwrap();
         let token_alice = jsonwebtoken::encode(
             &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
             &claims,
@@ -1851,7 +1851,7 @@ mod consumers_tests {
             .as_secs() as i64
             + 3600;
         let claims = json!({ "sub": "nobody-knows-me", "exp": exp });
-        let key = jsonwebtoken::EncodingKey::from_secret(secret.as_bytes());
+        let key = jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).unwrap();
         let token = jsonwebtoken::encode(
             &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
             &claims,
@@ -1943,7 +1943,7 @@ mod consumers_tests {
             .as_secs() as i64
             + 3600;
         let claims = json!({ "sub": "alice-sub", "exp": exp });
-        let key = jsonwebtoken::EncodingKey::from_secret(secret.as_bytes());
+        let key = jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).unwrap();
         let token = jsonwebtoken::encode(
             &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
             &claims,
@@ -1981,7 +1981,7 @@ mod consumers_tests {
             .as_secs() as i64
             + 3600;
         let claims = json!({ "sub": "alice-sub", "exp": exp });
-        let key = jsonwebtoken::EncodingKey::from_secret(secret.as_bytes());
+        let key = jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).unwrap();
         let token = jsonwebtoken::encode(
             &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
             &claims,

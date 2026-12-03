@@ -34,7 +34,7 @@ pub(super) fn listener_ports(sites: &[SiteConfig]) -> Vec<u16> {
         sites
             .iter()
             .filter(|s| s.tcp.is_none())
-            .map(|s| s.port.unwrap_or(if s.tls.is_some() { 443 } else { 80 }))
+            .map(|s| s.port_or(if s.tls.is_some() { 443 } else { 80 }))
             .collect()
     };
     ports.sort_unstable();

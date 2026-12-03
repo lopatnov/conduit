@@ -16,7 +16,7 @@ the licence files that the crate ships are included.
 NOTICE files (Apache-2.0 section 4(d)): the text of a crate's NOTICE file is reproduced below with its licence files,
 in this file, which is the documentation that travels with the binary. No crate in this build ships a NOTICE file.
 
-CRATES (539)
+CRATES (538)
 ------------------------------------------------------------
 addr2line 0.26.1  [Apache-2.0 OR MIT]  https://github.com/gimli-rs/addr2line
 adler2 2.0.1  [0BSD OR MIT OR Apache-2.0]  https://github.com/oyvindln/adler2
@@ -49,7 +49,7 @@ asn1-rs-derive 0.6.0  [MIT OR Apache-2.0]  https://github.com/rusticata/asn1-rs.
 asn1-rs-impl 0.2.0  [MIT/Apache-2.0]  https://github.com/rusticata/asn1-rs.git
 async-broadcast 0.7.2  [MIT OR Apache-2.0]  https://github.com/smol-rs/async-broadcast
 async-channel 2.5.0  [Apache-2.0 OR MIT]  https://github.com/smol-rs/async-channel
-async-compression 0.4.52  [MIT OR Apache-2.0]  https://github.com/Nullus157/async-compression
+async-compression 0.4.54  [MIT OR Apache-2.0]  https://github.com/Nullus157/async-compression
 async-lock 3.4.2  [Apache-2.0 OR MIT]  https://github.com/smol-rs/async-lock
 async-stream 0.3.6  [MIT]  https://github.com/tokio-rs/async-stream
 async-stream-impl 0.3.6  [MIT]  https://github.com/tokio-rs/async-stream
@@ -79,18 +79,18 @@ castaway 0.2.4  [MIT]  https://github.com/sagebind/castaway
 cfg-if 1.0.5  [MIT OR Apache-2.0]  https://github.com/rust-lang/cfg-if
 chacha20 0.10.2  [MIT OR Apache-2.0]  https://github.com/RustCrypto/stream-ciphers
 chrono 0.4.45  [MIT OR Apache-2.0]  https://github.com/chronotope/chrono
-clap 4.6.7  [MIT OR Apache-2.0]  https://github.com/clap-rs/clap
+clap 4.6.9  [MIT OR Apache-2.0]  https://github.com/clap-rs/clap
 clap_builder 4.6.7  [MIT OR Apache-2.0]  https://github.com/clap-rs/clap
 clap_complete 4.6.12  [MIT OR Apache-2.0]  https://github.com/clap-rs/clap
-clap_derive 4.6.7  [MIT OR Apache-2.0]  https://github.com/clap-rs/clap
+clap_derive 4.6.9  [MIT OR Apache-2.0]  https://github.com/clap-rs/clap
 clap_lex 1.1.1  [MIT OR Apache-2.0]  https://github.com/clap-rs/clap
-clap_mangen 0.3.3  [MIT OR Apache-2.0]  https://github.com/clap-rs/clap
+clap_mangen 0.3.4  [MIT OR Apache-2.0]  https://github.com/clap-rs/clap
 cmov 0.5.4  [Apache-2.0 OR MIT]  https://github.com/RustCrypto/utils
 cobs 0.3.0  [MIT OR Apache-2.0]  https://github.com/jamesmunns/cobs.rs
 colorchoice 1.0.5  [MIT OR Apache-2.0]  https://github.com/rust-cli/anstyle.git
 combine 4.6.8  [MIT]  https://github.com/Marwes/combine
 compact_str 0.10.0  [MIT]  https://github.com/ParkMyCar/compact_str
-compression-codecs 0.4.47  [MIT OR Apache-2.0]  https://github.com/Nullus157/async-compression
+compression-codecs 0.4.49  [MIT OR Apache-2.0]  https://github.com/Nullus157/async-compression
 compression-core 0.4.34  [MIT OR Apache-2.0]  https://github.com/Nullus157/async-compression
 concurrent-queue 2.5.0  [Apache-2.0 OR MIT]  https://github.com/smol-rs/concurrent-queue
 console 0.16.6  [MIT]  https://github.com/console-rs/console
@@ -104,15 +104,15 @@ core_detect 1.0.0  [MIT/Apache-2.0]  https://github.com/thomcc/core_detect
 cpp_demangle 0.5.1  [MIT OR Apache-2.0]  https://github.com/gimli-rs/cpp_demangle
 cpufeatures 0.2.17  [MIT OR Apache-2.0]  https://github.com/RustCrypto/utils
 cpufeatures 0.3.1  [MIT OR Apache-2.0]  https://github.com/RustCrypto/utils
-cranelift-assembler-x64 0.137.1  [Apache-2.0 WITH LLVM-exception]  (no repository given)
-cranelift-bforest 0.137.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
-cranelift-bitset 0.137.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
-cranelift-codegen 0.137.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
-cranelift-codegen-shared 0.137.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
-cranelift-control 0.137.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
-cranelift-entity 0.137.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
-cranelift-frontend 0.137.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
-cranelift-native 0.137.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+cranelift-assembler-x64 0.138.0  [Apache-2.0 WITH LLVM-exception]  (no repository given)
+cranelift-bforest 0.138.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+cranelift-bitset 0.138.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+cranelift-codegen 0.138.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+cranelift-codegen-shared 0.138.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+cranelift-control 0.138.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+cranelift-entity 0.138.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+cranelift-frontend 0.138.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+cranelift-native 0.138.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
 crc32fast 1.5.2  [MIT OR Apache-2.0]  https://github.com/srijs/rust-crc32fast
 crossbeam-queue 0.3.14  [MIT OR Apache-2.0]  https://github.com/crossbeam-rs/crossbeam
 crossbeam-utils 0.8.23  [MIT OR Apache-2.0]  https://github.com/crossbeam-rs/crossbeam
@@ -162,7 +162,7 @@ flate2 1.1.10  [MIT OR Apache-2.0]  https://github.com/rust-lang/flate2-rs
 flurry 0.5.2  [MIT OR Apache-2.0]  https://github.com/jonhoo/flurry.git
 fnv 1.0.7  [Apache-2.0 / MIT]  https://github.com/servo/rust-fnv
 foldhash 0.2.0  [Zlib]  https://github.com/orlp/foldhash
-form_urlencoded 1.2.2  [MIT OR Apache-2.0]  https://github.com/servo/rust-url
+form_urlencoded 1.2.3  [MIT OR Apache-2.0]  https://github.com/servo/rust-url
 fs_at 0.2.1  [Apache-2.0]  https://github.com/rbtcollins/fs_at.git
 futures 0.3.34  [MIT OR Apache-2.0]  https://github.com/rust-lang/futures-rs
 futures-channel 0.3.34  [MIT OR Apache-2.0]  https://github.com/rust-lang/futures-rs
@@ -233,7 +233,7 @@ js-sys 0.3.106  [MIT OR Apache-2.0]  https://github.com/wasm-bindgen/wasm-bindge
 json-patch 4.2.0  [MIT/Apache-2.0]  https://github.com/idubrov/json-patch
 jsonpath-rust 1.0.11  [MIT]  https://github.com/besok/jsonpath-rust
 jsonptr 0.7.1  [MIT OR Apache-2.0]  https://github.com/chanced/jsonptr
-jsonwebtoken 11.1.0  [MIT]  https://github.com/Keats/jsonwebtoken
+jsonwebtoken 12.0.0  [MIT]  https://github.com/Keats/jsonwebtoken
 k8s-openapi 0.29.0  [Apache-2.0]  https://github.com/Arnavion/k8s-openapi
 kqueue 1.2.1  [MIT]  https://gitlab.com/rust-kqueue/rust-kqueue
 kqueue-sys 1.1.2  [MIT]  https://gitlab.com/rust-kqueue/rust-kqueue-sys
@@ -305,7 +305,6 @@ parking_lot 0.12.5  [MIT OR Apache-2.0]  https://github.com/Amanieu/parking_lot
 parking_lot 0.13.0  [MIT OR Apache-2.0]  https://github.com/Amanieu/parking_lot
 parking_lot_core 0.10.0  [MIT OR Apache-2.0]  https://github.com/Amanieu/parking_lot
 parking_lot_core 0.9.12  [MIT OR Apache-2.0]  https://github.com/Amanieu/parking_lot
-pem 3.0.6  [MIT]  https://github.com/jcreekmore/pem-rs.git
 pem 4.0.0  [MIT]  https://github.com/jcreekmore/pem-rs.git
 percent-encoding 2.3.2  [MIT OR Apache-2.0]  https://github.com/servo/rust-url/
 pest 2.9.3  [MIT OR Apache-2.0]  https://github.com/pest-parser/pest
@@ -342,8 +341,8 @@ prost-types 0.14.4  [Apache-2.0]  https://github.com/tokio-rs/prost
 protobuf 3.7.2  [MIT]  https://github.com/stepancheg/rust-protobuf/
 protobuf-support 3.7.2  [MIT]  https://github.com/stepancheg/rust-protobuf/
 psm 0.1.24  [MIT OR Apache-2.0]  https://github.com/rust-lang/stacker/
-pulley-interpreter 50.0.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime/tree/main/pulley
-pulley-macros 50.0.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime/tree/main/pulley/macros
+pulley-interpreter 51.0.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime/tree/main/pulley
+pulley-macros 51.0.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime/tree/main/pulley/macros
 quinn 0.11.12  [MIT OR Apache-2.0]  https://github.com/quinn-rs/quinn
 quinn-proto 0.11.19  [MIT OR Apache-2.0]  https://github.com/quinn-rs/quinn
 quinn-udp 0.5.16  [MIT OR Apache-2.0]  https://github.com/quinn-rs/quinn
@@ -366,9 +365,9 @@ redox_syscall 0.9.5  [MIT]  https://gitlab.redox-os.org/redox-os/kernel
 ref-cast 1.0.27  [MIT OR Apache-2.0]  https://github.com/dtolnay/ref-cast
 ref-cast-impl 1.0.27  [MIT OR Apache-2.0]  https://github.com/dtolnay/ref-cast
 regalloc2 0.15.2  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/regalloc2
-regex 1.13.1  [MIT OR Apache-2.0]  https://github.com/rust-lang/regex
-regex-automata 0.4.18  [MIT OR Apache-2.0]  https://github.com/rust-lang/regex
-regex-syntax 0.8.11  [MIT OR Apache-2.0]  https://github.com/rust-lang/regex
+regex 1.13.2  [MIT OR Apache-2.0]  https://github.com/rust-lang/regex
+regex-automata 0.4.19  [MIT OR Apache-2.0]  https://github.com/rust-lang/regex
+regex-syntax 0.8.12  [MIT OR Apache-2.0]  https://github.com/rust-lang/regex
 reqwest 0.13.5  [MIT OR Apache-2.0]  https://github.com/seanmonstar/reqwest
 rhai 1.27.0  [MIT OR Apache-2.0]  https://github.com/rhaiscript/rhai
 rhai_codegen 3.3.0  [MIT OR Apache-2.0]  https://github.com/rhaiscript/rhai
@@ -415,11 +414,11 @@ serde_yaml 0.9.34+deprecated  [MIT OR Apache-2.0]  https://github.com/dtolnay/se
 sfv 0.10.4  [MIT/Apache-2.0]  https://github.com/undef1nd/sfv
 sha1_smol 1.0.1  [BSD-3-Clause]  https://github.com/mitsuhiko/sha1-smol
 sha2 0.10.9  [MIT OR Apache-2.0]  https://github.com/RustCrypto/hashes
-sha2 0.11.1  [MIT OR Apache-2.0]  https://github.com/RustCrypto/hashes
+sha2 0.11.2  [MIT OR Apache-2.0]  https://github.com/RustCrypto/hashes
 sharded-slab 0.1.7  [MIT]  https://github.com/hawkw/sharded-slab
 shell-words 1.1.1  [MIT/Apache-2.0]  https://github.com/tmiasko/shell-words
 signal-hook-registry 1.4.8  [MIT OR Apache-2.0]  https://github.com/vorner/signal-hook
-signature 2.2.0  [Apache-2.0 OR MIT]  https://github.com/RustCrypto/traits/tree/master/signature
+signature 3.0.0  [Apache-2.0 OR MIT]  https://github.com/RustCrypto/traits
 simd-adler32 0.3.10  [MIT]  https://github.com/mcountryman/simd-adler32
 simd_cesu8 1.2.0  [Apache-2.0 OR MIT]  https://github.com/seancroach/simd_cesu8
 simdutf8 0.1.5  [MIT OR Apache-2.0]  https://github.com/rusticstuff/simdutf8
@@ -439,7 +438,7 @@ strum_macros 0.26.4  [MIT]  https://github.com/Peternator7/strum
 subtle 2.6.1  [BSD-3-Clause]  https://github.com/dalek-cryptography/subtle
 syn 1.0.109  [MIT OR Apache-2.0]  https://github.com/dtolnay/syn
 syn 2.0.119  [MIT OR Apache-2.0]  https://github.com/dtolnay/syn
-syn 3.0.7  [MIT OR Apache-2.0]  https://github.com/dtolnay/syn
+syn 3.0.10  [MIT OR Apache-2.0]  https://github.com/dtolnay/syn
 sync_wrapper 1.0.2  [Apache-2.0]  https://github.com/Actyx/sync_wrapper
 synstructure 0.13.2  [MIT]  https://github.com/mystor/synstructure
 synstructure 0.14.0  [MIT]  https://github.com/mystor/synstructure
@@ -466,8 +465,8 @@ tokio-rustls 0.26.6  [MIT OR Apache-2.0]  https://github.com/rustls/tokio-rustls
 tokio-stream 0.1.19  [MIT]  https://github.com/tokio-rs/tokio
 tokio-test 0.4.6  [MIT]  https://github.com/tokio-rs/tokio
 tokio-util 0.7.20  [MIT]  https://github.com/tokio-rs/tokio
-tonic 0.14.6  [MIT]  https://github.com/hyperium/tonic
-tonic-prost 0.14.6  [MIT]  https://github.com/hyperium/tonic
+tonic 0.14.9  [MIT]  https://github.com/grpc/grpc-rust
+tonic-prost 0.14.9  [MIT]  https://github.com/grpc/grpc-rust
 tonic-types 0.14.6  [MIT]  https://github.com/hyperium/tonic
 tower 0.5.3  [MIT]  https://github.com/tower-rs/tower
 tower-http 0.6.11  [MIT]  https://github.com/tower-rs/tower-http
@@ -489,7 +488,7 @@ unicode-width 0.2.2  [MIT OR Apache-2.0]  https://github.com/unicode-rs/unicode-
 unsafe-libyaml 0.2.11  [MIT]  https://github.com/dtolnay/unsafe-libyaml
 untrusted 0.7.1  [ISC]  https://github.com/briansmith/untrusted
 untrusted 0.9.0  [ISC]  https://github.com/briansmith/untrusted
-url 2.5.8  [MIT OR Apache-2.0]  https://github.com/servo/rust-url
+url 2.5.9  [MIT OR Apache-2.0]  https://github.com/servo/rust-url
 utf8_iter 1.0.4  [Apache-2.0 OR MIT]  https://github.com/hsivonen/utf8_iter
 utf8parse 0.2.2  [Apache-2.0 OR MIT]  https://github.com/alacritty/vte
 uuid 1.29.2  [Apache-2.0 OR MIT]  https://github.com/uuid-rs/uuid
@@ -503,19 +502,19 @@ wasm-bindgen-futures 0.4.79  [MIT OR Apache-2.0]  https://github.com/wasm-bindge
 wasm-bindgen-macro 0.2.129  [MIT OR Apache-2.0]  https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro
 wasm-bindgen-macro-support 0.2.129  [MIT OR Apache-2.0]  https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support
 wasm-bindgen-shared 0.2.129  [MIT OR Apache-2.0]  https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared
-wasm-encoder 0.261.0  [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-encoder
-wasmparser 0.261.0  [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasmparser
-wasmprinter 0.261.0  [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasmprinter
-wasmtime 50.0.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
-wasmtime-environ 50.0.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-component-util 50.0.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-core 50.0.1  [Apache-2.0 WITH LLVM-exception]  (no repository given)
-wasmtime-internal-cranelift 50.0.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-fiber 50.0.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-jit-debug 50.0.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-jit-icache-coherence 50.0.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-unwinder 50.0.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-versioned-export-macros 50.0.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+wasm-encoder 0.263.0  [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-encoder
+wasmparser 0.263.0  [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasmparser
+wasmprinter 0.263.0  [Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT]  https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasmprinter
+wasmtime 51.0.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+wasmtime-environ 51.0.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-component-util 51.0.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-core 51.0.0  [Apache-2.0 WITH LLVM-exception]  (no repository given)
+wasmtime-internal-cranelift 51.0.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-fiber 51.0.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-jit-debug 51.0.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-jit-icache-coherence 51.0.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-unwinder 51.0.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-versioned-export-macros 51.0.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
 web-sys 0.3.106  [MIT OR Apache-2.0]  https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys
 web-time 1.1.0  [MIT OR Apache-2.0]  https://github.com/daxpedda/web-time
 webpki-root-certs 1.0.11  [CDLA-Permissive-2.0]  https://github.com/rustls/webpki-roots
@@ -563,8 +562,8 @@ CRATES WITHOUT A LICENCE FILE IN THEIR PACKAGE (36)
 The licence is the one the SPDX identifier names; the copyright holders are named in the repository. The standard text of that licence follows each group.
 
 asn1-rs-impl 0.2.0  [MIT/Apache-2.0]  https://github.com/rusticata/asn1-rs.git
-cranelift-assembler-x64 0.137.1  [Apache-2.0 WITH LLVM-exception]  (no repository given)
-cranelift-bitset 0.137.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+cranelift-assembler-x64 0.138.0  [Apache-2.0 WITH LLVM-exception]  (no repository given)
+cranelift-bitset 0.138.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
 defmt-parser 1.0.0  [MIT OR Apache-2.0]  https://github.com/knurling-rs/defmt
 fs_at 0.2.1  [Apache-2.0]  https://github.com/rbtcollins/fs_at.git
 gloo-timers 0.3.0  [MIT OR Apache-2.0]  https://github.com/rustwasm/gloo/tree/master/crates/timers
@@ -583,17 +582,17 @@ opentelemetry-http 0.33.1  [Apache-2.0]  https://github.com/open-telemetry/opent
 opentelemetry-otlp 0.33.1  [Apache-2.0]  https://github.com/open-telemetry/opentelemetry-rust/tree/main/opentelemetry-otlp
 opentelemetry-proto 0.33.1  [Apache-2.0]  https://github.com/open-telemetry/opentelemetry-rust/tree/main/opentelemetry-proto
 opentelemetry_sdk 0.33.1  [Apache-2.0]  https://github.com/open-telemetry/opentelemetry-rust/tree/main/opentelemetry-sdk
-pulley-interpreter 50.0.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime/tree/main/pulley
-pulley-macros 50.0.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime/tree/main/pulley/macros
+pulley-interpreter 51.0.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime/tree/main/pulley
+pulley-macros 51.0.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime/tree/main/pulley/macros
 r-efi 5.3.0  [MIT OR Apache-2.0 OR LGPL-2.1-or-later]  https://github.com/r-efi/r-efi
 r-efi 6.0.0  [MIT OR Apache-2.0 OR LGPL-2.1-or-later]  https://github.com/r-efi/r-efi
 rhai_codegen 3.3.0  [MIT OR Apache-2.0]  https://github.com/rhaiscript/rhai
 rustls-platform-verifier-android 0.2.0  [MIT OR Apache-2.0]  https://github.com/rustls/rustls-platform-verifier
-wasmtime-internal-component-util 50.0.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-core 50.0.1  [Apache-2.0 WITH LLVM-exception]  (no repository given)
-wasmtime-internal-jit-debug 50.0.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-jit-icache-coherence 50.0.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
-wasmtime-internal-versioned-export-macros 50.0.1  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-component-util 51.0.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-core 51.0.0  [Apache-2.0 WITH LLVM-exception]  (no repository given)
+wasmtime-internal-jit-debug 51.0.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-jit-icache-coherence 51.0.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
+wasmtime-internal-versioned-export-macros 51.0.0  [Apache-2.0 WITH LLVM-exception]  https://github.com/bytecodealliance/wasmtime
 
 Standard Apache-2.0 text for the crates above:
 
@@ -834,7 +833,7 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-tonic-prost 0.14.6  [MIT]  https://github.com/hyperium/tonic
+tonic-prost 0.14.9  [MIT]  https://github.com/grpc/grpc-rust
 valuable 0.1.1  [MIT]  https://github.com/tokio-rs/valuable
 
 Standard MIT text for the crates above:
@@ -861,7 +860,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-LICENCE AND NOTICE TEXTS (288)
+LICENCE AND NOTICE TEXTS (289)
 ------------------------------------------------------------
 
 ==============================================================================
@@ -896,7 +895,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-Applies to: addr2line 0.26.1, ahash 0.8.12, aligned 0.4.3, arbitrary 1.5.0, arc-swap 1.9.5, arrayvec 0.7.8, as-slice 0.2.1, asn1-rs 0.6.2, asn1-rs 0.7.2, asn1-rs-derive 0.5.1, asn1-rs-derive 0.6.0, async-channel 2.5.0, async-compression 0.4.52, async-lock 3.4.2, atomic-waker 1.1.2, base64 0.22.1, base64 0.23.1, bitflags 1.3.2, bitflags 2.13.2, bstr 1.13.1, bumpalo 3.20.3, cfg-if 1.0.5, compression-codecs 0.4.47, compression-core 0.4.34, concurrent-queue 2.5.0, const-random 0.1.18, const-random-macro 0.1.16, core-foundation 0.10.1, core-foundation 0.9.4, core-foundation-sys 0.8.7, core_detect 1.0.0, cpp_demangle 0.5.1, crossbeam-queue 0.3.14, crossbeam-utils 0.8.23, daggy 0.8.1, der-parser 10.0.0, der-parser 9.0.0, derivative 2.2.0, displaydoc 0.2.7, either 1.19.0, embedded-io 0.4.0, embedded-io 0.6.1, encoding_rs_io 0.1.8, equivalent 1.0.2, errno 0.3.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, fixedbitset 0.5.7, flate2 1.1.10, fnv 1.0.7, form_urlencoded 1.2.2, gimli 0.33.0, hashbrown 0.12.3, hashbrown 0.14.5, hashbrown 0.16.1, hashbrown 0.17.1, heck 0.4.1, heck 0.5.0, hermit-abi 0.5.3, httparse 1.10.1, hyper-rustls 0.27.10, hyper-timeout 0.5.2, idna 1.1.0, idna_adapter 1.2.2, indexmap 1.9.3, indexmap 2.14.2, itertools 0.13.0, itertools 0.14.0, js-sys 0.3.106, lazy_static 1.5.1, leb128fmt 0.1.0, libz-ng-sys 1.1.29, linux-raw-sys 0.12.1, lock_api 0.4.14, lock_api 0.5.0, log 0.4.34, mime 0.3.17, num-bigint 0.4.8, num-integer 0.1.47, num-traits 0.2.19, num_cpus 1.17.0, object 0.40.0, oid-registry 0.7.1, oid-registry 0.8.1, once_cell 1.21.4, openssl-probe 0.1.6, openssl-probe 0.2.1, parking 2.2.1, parking_lot 0.12.5, parking_lot 0.13.0, parking_lot_core 0.10.0, parking_lot_core 0.9.12, percent-encoding 2.3.2, pest 2.9.3, pest_derive 2.9.3, pest_generator 2.9.3, pest_meta 2.9.3, petgraph 0.7.1, postcard 1.1.3, prost 0.14.6, prost-derive 0.14.6, prost-types 0.14.4, regex 1.13.1, regex-automata 0.4.18, regex-syntax 0.8.11, rustc-demangle 0.1.28, rusticata-macros 4.1.0, rustix 1.1.6, rustls 0.23.46, rustls-native-certs 0.7.3, rustls-native-certs 0.8.4, rustls-pemfile 2.2.0, scopeguard 1.2.0, security-framework 2.11.1, security-framework 3.7.0, security-framework-sys 2.17.0, sfv 0.10.4, signal-hook-registry 1.4.8, simd_cesu8 1.2.0, smallvec 1.15.2, socket2 0.6.5, stable_deref_trait 1.2.1, stacker 0.1.25, syn 1.0.109, tempfile 3.27.0, thread_local 1.1.10, tikv-jemalloc-sys 0.6.1+5.3.0-1-ge13ca993e8ccb9ba9847cc330696e02839f328f7, tikv-jemallocator 0.6.1, ucd-trie 0.1.7, unicase 2.10.0, unicode-width 0.2.2, url 2.5.8, uuid 1.29.2, wasi 0.11.1+wasi-snapshot-preview1, wasip2 1.0.4+wasi-0.2.12, wasm-bindgen 0.2.129, wasm-bindgen-futures 0.4.79, wasm-bindgen-macro 0.2.129, wasm-bindgen-macro-support 0.2.129, wasm-bindgen-shared 0.2.129, wasm-encoder 0.261.0, wasmparser 0.261.0, wasmprinter 0.261.0, web-sys 0.3.106, wit-bindgen 0.57.1, x509-parser 0.16.0, x509-parser 0.18.1, yasna 0.6.0
+Applies to: addr2line 0.26.1, ahash 0.8.12, aligned 0.4.3, arbitrary 1.5.0, arc-swap 1.9.5, arrayvec 0.7.8, as-slice 0.2.1, asn1-rs 0.6.2, asn1-rs 0.7.2, asn1-rs-derive 0.5.1, asn1-rs-derive 0.6.0, async-channel 2.5.0, async-compression 0.4.54, async-lock 3.4.2, atomic-waker 1.1.2, base64 0.22.1, base64 0.23.1, bitflags 1.3.2, bitflags 2.13.2, bstr 1.13.1, bumpalo 3.20.3, cfg-if 1.0.5, compression-codecs 0.4.49, compression-core 0.4.34, concurrent-queue 2.5.0, const-random 0.1.18, const-random-macro 0.1.16, core-foundation 0.10.1, core-foundation 0.9.4, core-foundation-sys 0.8.7, core_detect 1.0.0, cpp_demangle 0.5.1, crossbeam-queue 0.3.14, crossbeam-utils 0.8.23, daggy 0.8.1, der-parser 10.0.0, der-parser 9.0.0, derivative 2.2.0, displaydoc 0.2.7, either 1.19.0, embedded-io 0.4.0, embedded-io 0.6.1, encoding_rs_io 0.1.8, equivalent 1.0.2, errno 0.3.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, fixedbitset 0.5.7, flate2 1.1.10, fnv 1.0.7, form_urlencoded 1.2.3, gimli 0.33.0, hashbrown 0.12.3, hashbrown 0.14.5, hashbrown 0.16.1, hashbrown 0.17.1, heck 0.4.1, heck 0.5.0, hermit-abi 0.5.3, httparse 1.10.1, hyper-rustls 0.27.10, hyper-timeout 0.5.2, idna 1.1.0, idna_adapter 1.2.2, indexmap 1.9.3, indexmap 2.14.2, itertools 0.13.0, itertools 0.14.0, js-sys 0.3.106, lazy_static 1.5.1, leb128fmt 0.1.0, libz-ng-sys 1.1.29, linux-raw-sys 0.12.1, lock_api 0.4.14, lock_api 0.5.0, log 0.4.34, mime 0.3.17, num-bigint 0.4.8, num-integer 0.1.47, num-traits 0.2.19, num_cpus 1.17.0, object 0.40.0, oid-registry 0.7.1, oid-registry 0.8.1, once_cell 1.21.4, openssl-probe 0.1.6, openssl-probe 0.2.1, parking 2.2.1, parking_lot 0.12.5, parking_lot 0.13.0, parking_lot_core 0.10.0, parking_lot_core 0.9.12, percent-encoding 2.3.2, pest 2.9.3, pest_derive 2.9.3, pest_generator 2.9.3, pest_meta 2.9.3, petgraph 0.7.1, postcard 1.1.3, prost 0.14.6, prost-derive 0.14.6, prost-types 0.14.4, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, rustc-demangle 0.1.28, rusticata-macros 4.1.0, rustix 1.1.6, rustls 0.23.46, rustls-native-certs 0.7.3, rustls-native-certs 0.8.4, rustls-pemfile 2.2.0, scopeguard 1.2.0, security-framework 2.11.1, security-framework 3.7.0, security-framework-sys 2.17.0, sfv 0.10.4, signal-hook-registry 1.4.8, simd_cesu8 1.2.0, smallvec 1.15.2, socket2 0.6.5, stable_deref_trait 1.2.1, stacker 0.1.25, syn 1.0.109, tempfile 3.27.0, thread_local 1.1.10, tikv-jemalloc-sys 0.6.1+5.3.0-1-ge13ca993e8ccb9ba9847cc330696e02839f328f7, tikv-jemallocator 0.6.1, ucd-trie 0.1.7, unicase 2.10.0, unicode-width 0.2.2, url 2.5.9, uuid 1.29.2, wasi 0.11.1+wasi-snapshot-preview1, wasip2 1.0.4+wasi-0.2.12, wasm-bindgen 0.2.129, wasm-bindgen-futures 0.4.79, wasm-bindgen-macro 0.2.129, wasm-bindgen-macro-support 0.2.129, wasm-bindgen-shared 0.2.129, wasm-encoder 0.263.0, wasmparser 0.263.0, wasmprinter 0.263.0, web-sys 0.3.106, wit-bindgen 0.57.1, x509-parser 0.16.0, x509-parser 0.18.1, yasna 0.6.0
 Files: LICENSE, LICENSE-APACHE
 ==============================================================================
 
@@ -1103,7 +1102,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-Applies to: adler2 2.0.1, allocator-api2 0.2.21, anyhow 1.0.104, async-channel 2.5.0, async-lock 3.4.2, async-trait 0.1.92, atomic-waker 1.1.2, concurrent-queue 2.5.0, displaydoc 0.2.7, dyn-clone 1.0.20, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, hermit-abi 0.5.3, itoa 1.0.18, lazy_static 1.5.1, leb128fmt 0.1.0, linux-raw-sys 0.12.1, minimal-lexical 0.2.1, once_cell 1.21.4, parking 2.2.1, pest 2.9.3, pest_derive 2.9.3, pest_generator 2.9.3, pest_meta 2.9.3, pin-project 1.1.13, pin-project-internal 1.1.13, pin-project-lite 0.2.17, portable-atomic 1.15.0, portable-atomic-util 0.2.8, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, rhai 1.27.0, rustc-hash 2.1.3, rustix 1.1.6, rustversion 1.0.23, semver 1.0.28, serde 1.0.229, serde-saphyr 2.1.1, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.30.0, serde_json 1.0.154, serde_path_to_error 0.1.20, serde_yaml 0.9.34+deprecated, simd_cesu8 1.2.0, syn 1.0.109, syn 2.0.119, syn 3.0.7, thin-vec 0.2.21, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, unicode-ident 1.0.26, unsafe-libyaml 0.2.11, wasi 0.11.1+wasi-snapshot-preview1, wasip2 1.0.4+wasi-0.2.12, wasm-encoder 0.261.0, wasmparser 0.261.0, wasmprinter 0.261.0, wit-bindgen 0.57.1, zmij 1.0.23
+Applies to: adler2 2.0.1, allocator-api2 0.2.21, anyhow 1.0.104, async-channel 2.5.0, async-lock 3.4.2, async-trait 0.1.92, atomic-waker 1.1.2, concurrent-queue 2.5.0, displaydoc 0.2.7, dyn-clone 1.0.20, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, hermit-abi 0.5.3, itoa 1.0.18, lazy_static 1.5.1, leb128fmt 0.1.0, linux-raw-sys 0.12.1, minimal-lexical 0.2.1, once_cell 1.21.4, parking 2.2.1, pest 2.9.3, pest_derive 2.9.3, pest_generator 2.9.3, pest_meta 2.9.3, pin-project 1.1.13, pin-project-internal 1.1.13, pin-project-lite 0.2.17, portable-atomic 1.15.0, portable-atomic-util 0.2.8, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, rhai 1.27.0, rustc-hash 2.1.3, rustix 1.1.6, rustversion 1.0.23, semver 1.0.28, serde 1.0.229, serde-saphyr 2.1.1, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.30.0, serde_json 1.0.154, serde_path_to_error 0.1.20, serde_yaml 0.9.34+deprecated, simd_cesu8 1.2.0, syn 1.0.109, syn 2.0.119, syn 3.0.10, thin-vec 0.2.21, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, unicode-ident 1.0.26, unsafe-libyaml 0.2.11, wasi 0.11.1+wasi-snapshot-preview1, wasip2 1.0.4+wasi-0.2.12, wasm-encoder 0.263.0, wasmparser 0.263.0, wasmprinter 0.263.0, wit-bindgen 0.57.1, zmij 1.0.23
 Files: LICENSE-MIT, LICENSE-MIT.txt
 ==============================================================================
 
@@ -1530,7 +1529,7 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-Applies to: allocator-api2 0.2.21, anyhow 1.0.104, async-trait 0.1.92, dyn-clone 1.0.20, itoa 1.0.18, libc 0.2.191, mach2 0.6.0, proc-macro2 1.0.107, proc-macro2-diagnostics 0.10.1, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, rustc-hash 2.1.3, rustversion 1.0.23, ryu 1.0.23, semver 1.0.28, serde 1.0.229, serde-saphyr 2.1.1, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.30.0, serde_json 1.0.154, serde_path_to_error 0.1.20, serde_urlencoded 0.7.1, serde_yaml 0.9.34+deprecated, syn 2.0.119, syn 3.0.7, thin-vec 0.2.21, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, unicode-ident 1.0.26, utf8parse 0.2.2
+Applies to: allocator-api2 0.2.21, anyhow 1.0.104, async-trait 0.1.92, dyn-clone 1.0.20, itoa 1.0.18, libc 0.2.191, mach2 0.6.0, proc-macro2 1.0.107, proc-macro2-diagnostics 0.10.1, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, rustc-hash 2.1.3, rustversion 1.0.23, ryu 1.0.23, semver 1.0.28, serde 1.0.229, serde-saphyr 2.1.1, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.30.0, serde_json 1.0.154, serde_path_to_error 0.1.20, serde_urlencoded 0.7.1, serde_yaml 0.9.34+deprecated, syn 2.0.119, syn 3.0.10, thin-vec 0.2.21, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, unicode-ident 1.0.26, utf8parse 0.2.2
 Files: LICENSE-APACHE
 ==============================================================================
 
@@ -1712,7 +1711,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 
 ==============================================================================
-Applies to: annotate-snippets 0.12.16, anstream 1.0.0, anstyle 1.0.14, anstyle-parse 1.0.0, anstyle-query 1.1.5, anstyle-wincon 3.0.11, clap 4.6.7, clap_builder 4.6.7, clap_complete 4.6.12, clap_derive 4.6.7, clap_lex 1.1.1, clap_mangen 0.3.3, colorchoice 1.0.5, is_terminal_polyfill 1.70.2, once_cell_polyfill 1.70.2, roff 1.1.1
+Applies to: annotate-snippets 0.12.16, anstream 1.0.0, anstyle 1.0.14, anstyle-parse 1.0.0, anstyle-query 1.1.5, anstyle-wincon 3.0.11, clap 4.6.9, clap_builder 4.6.7, clap_complete 4.6.12, clap_derive 4.6.9, clap_lex 1.1.1, clap_mangen 0.3.4, colorchoice 1.0.5, is_terminal_polyfill 1.70.2, once_cell_polyfill 1.70.2, roff 1.1.1
 Files: LICENSE-MIT
 ==============================================================================
 
@@ -1737,7 +1736,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-Applies to: annotate-snippets 0.12.16, anstream 1.0.0, anstyle 1.0.14, anstyle-parse 1.0.0, anstyle-query 1.1.5, anstyle-wincon 3.0.11, clap_mangen 0.3.3, cobs 0.3.0, colorchoice 1.0.5, crc32fast 1.5.2, hex 0.4.3, humantime 2.4.0, is_terminal_polyfill 1.70.2, jni-sys 0.4.1, json-patch 4.2.0, once_cell_polyfill 1.70.2, roff 1.1.1
+Applies to: annotate-snippets 0.12.16, anstream 1.0.0, anstyle 1.0.14, anstyle-parse 1.0.0, anstyle-query 1.1.5, anstyle-wincon 3.0.11, cobs 0.3.0, colorchoice 1.0.5, crc32fast 1.5.2, hex 0.4.3, humantime 2.4.0, is_terminal_polyfill 1.70.2, jni-sys 0.4.1, json-patch 4.2.0, once_cell_polyfill 1.70.2, roff 1.1.1
 Files: LICENSE-APACHE
 ==============================================================================
 
@@ -2614,7 +2613,7 @@ Files: LICENSE-APACHE
    limitations under the License.
 
 ==============================================================================
-Applies to: async-compression 0.4.52, compression-codecs 0.4.47, compression-core 0.4.34
+Applies to: async-compression 0.4.54, compression-codecs 0.4.49, compression-core 0.4.34
 Files: LICENSE-MIT
 ==============================================================================
 
@@ -3842,7 +3841,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-Applies to: bitflags 1.3.2, bitflags 2.13.2, log 0.4.34, num-bigint 0.4.8, num-integer 0.1.47, num-traits 0.2.19, regex 1.13.1, regex-automata 0.4.18, regex-syntax 0.8.11
+Applies to: bitflags 1.3.2, bitflags 2.13.2, log 0.4.34, num-bigint 0.4.8, num-integer 0.1.47, num-traits 0.2.19, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12
 Files: LICENSE-MIT
 ==============================================================================
 
@@ -3873,7 +3872,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-Applies to: blake2 0.10.6, block-buffer 0.10.4, block-buffer 0.12.1, chacha20 0.10.2, const-oid 0.10.2, cpufeatures 0.2.17, cpufeatures 0.3.1, crypto-common 0.1.6, crypto-common 0.2.2, digest 0.10.7, digest 0.11.3, hmac 0.13.0, hybrid-array 0.4.15, sha2 0.10.9, sha2 0.11.1, signature 2.2.0
+Applies to: blake2 0.10.6, block-buffer 0.10.4, block-buffer 0.12.1, chacha20 0.10.2, const-oid 0.10.2, cpufeatures 0.2.17, cpufeatures 0.3.1, crypto-common 0.1.6, crypto-common 0.2.2, digest 0.10.7, digest 0.11.3, hmac 0.13.0, hybrid-array 0.4.15, sha2 0.10.9, sha2 0.11.2, signature 3.0.0
 Files: LICENSE-APACHE
 ==============================================================================
 
@@ -4636,7 +4635,7 @@ limitations under the License.
 ~~~~
 
 ==============================================================================
-Applies to: clap 4.6.7, clap_builder 4.6.7, clap_complete 4.6.12, clap_derive 4.6.7, clap_lex 1.1.1
+Applies to: clap 4.6.9, clap_builder 4.6.7, clap_complete 4.6.12, clap_derive 4.6.9, clap_lex 1.1.1, clap_mangen 0.3.4
 Files: LICENSE-APACHE
 ==============================================================================
 
@@ -5373,7 +5372,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-Applies to: cranelift-bforest 0.137.1, cranelift-codegen 0.137.1, cranelift-codegen-shared 0.137.1, cranelift-control 0.137.1, cranelift-entity 0.137.1, cranelift-frontend 0.137.1, cranelift-native 0.137.1, linux-raw-sys 0.12.1, regalloc2 0.15.2, rustix 1.1.6, target-lexicon 0.13.5, wasi 0.11.1+wasi-snapshot-preview1, wasip2 1.0.4+wasi-0.2.12, wasm-encoder 0.261.0, wasmparser 0.261.0, wasmprinter 0.261.0, wasmtime 50.0.1, wasmtime-environ 50.0.1, wasmtime-internal-cranelift 50.0.1, wasmtime-internal-fiber 50.0.1, wasmtime-internal-unwinder 50.0.1, wit-bindgen 0.57.1
+Applies to: cranelift-bforest 0.138.0, cranelift-codegen 0.138.0, cranelift-codegen-shared 0.138.0, cranelift-control 0.138.0, cranelift-entity 0.138.0, cranelift-frontend 0.138.0, cranelift-native 0.138.0, linux-raw-sys 0.12.1, regalloc2 0.15.2, rustix 1.1.6, target-lexicon 0.13.5, wasi 0.11.1+wasi-snapshot-preview1, wasip2 1.0.4+wasi-0.2.12, wasm-encoder 0.263.0, wasmparser 0.263.0, wasmprinter 0.263.0, wasmtime 51.0.0, wasmtime-environ 51.0.0, wasmtime-internal-cranelift 51.0.0, wasmtime-internal-fiber 51.0.0, wasmtime-internal-unwinder 51.0.0, wit-bindgen 0.57.1
 Files: LICENSE, LICENSE-Apache-2.0_WITH_LLVM-exception
 ==============================================================================
 
@@ -7114,7 +7113,7 @@ the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ==============================================================================
-Applies to: form_urlencoded 1.2.2
+Applies to: form_urlencoded 1.2.3
 Files: LICENSE-MIT
 ==============================================================================
 
@@ -8585,7 +8584,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-Applies to: idna 1.1.0, percent-encoding 2.3.2, url 2.5.8
+Applies to: idna 1.1.0, percent-encoding 2.3.2, url 2.5.9
 Files: LICENSE-MIT
 ==============================================================================
 
@@ -9230,7 +9229,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-Applies to: jsonwebtoken 11.1.0
+Applies to: jsonwebtoken 12.0.0
 Files: LICENSE
 ==============================================================================
 
@@ -11203,7 +11202,7 @@ option. All files in the project carrying such notice may not be
 copied, modified, or distributed except according to those terms.
 
 ==============================================================================
-Applies to: pem 3.0.6, pem 4.0.0
+Applies to: pem 4.0.0
 Files: LICENSE.md
 ==============================================================================
 
@@ -14340,7 +14339,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-Applies to: sha2 0.11.1
+Applies to: sha2 0.11.2
 Files: LICENSE-MIT
 ==============================================================================
 
@@ -14668,11 +14667,11 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-Applies to: signature 2.2.0
+Applies to: signature 3.0.0
 Files: LICENSE-MIT
 ==============================================================================
 
-Copyright (c) 2018-2023 RustCrypto Developers
+Copyright (c) 2018-2026 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -15894,7 +15893,32 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-Applies to: tonic 0.14.6, tonic-types 0.14.6
+Applies to: tonic 0.14.9
+Files: LICENSE
+==============================================================================
+
+Copyright 2019 gRPC authors.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+==============================================================================
+Applies to: tonic-types 0.14.6
 Files: LICENSE
 ==============================================================================
 

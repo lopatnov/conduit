@@ -6,6 +6,18 @@
 // upstream_health.rs), `rewrite_config`/`reload` (security.rs, hot_reload.rs).
 #![allow(dead_code)]
 
+// Every integration-test binary runs on the allocator the built binary uses (`src/main.rs`: mimalloc secure by
+// default, jemalloc when `--features jemalloc` is set): the tests drive the real `conduit` process, and the driver
+// allocates the same way (config parsing, buffers), so secure mode's double-free detection sees the test code as
+// well. A `--no-default-features` test build keeps the system allocator, matching the binary it builds.
+#[cfg(all(feature = "mimalloc", not(feature = "jemalloc")))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[cfg(feature = "jemalloc")]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -311,8 +323,26 @@ fn requires_raw_tcp(config: &serde_json::Value, port: u16) -> bool {
         None => std::slice::from_ref(config), // single-site shorthand form
     };
     sites.iter().any(|site| {
-        site.get("tcp").is_some()
-            && site.get("port").and_then(|p| p.as_u64()) == Some(u64::from(port))
+        if site.get("tcp").is_none() {
+            return false;
+        }
+        match site.get("port") {
+            // a number: the site's one port
+            Some(p) if p.is_u64() => p.as_u64() == Some(u64::from(port)),
+            // a range ("5000-5010"): the site listens on every port inside it; a single port as a string ("9300"):
+            // the site's one port (SitePort reads both)
+            Some(p) if p.is_string() => p.as_str().is_some_and(|text| match text.split_once('-') {
+                Some((first, last)) => {
+                    let (first, last) = (first.trim().parse::<u16>(), last.trim().parse::<u16>());
+                    match (first, last) {
+                        (Ok(first), Ok(last)) => (first..=last).contains(&port),
+                        _ => false,
+                    }
+                }
+                None => text.trim().parse::<u16>() == Ok(port),
+            }),
+            _ => false,
+        }
     })
 }
 

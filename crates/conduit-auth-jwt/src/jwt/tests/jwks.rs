@@ -146,7 +146,7 @@ fn make_es256_token(kid: &str, private_pem: &str, claims: serde_json::Value) -> 
 }
 
 fn make_hs256_token_with_kid(kid: &str, secret_bytes: &[u8], claims: serde_json::Value) -> String {
-    let key = EncodingKey::from_secret(secret_bytes);
+    let key = EncodingKey::from_secret(secret_bytes).unwrap();
     let mut header = Header::new(Algorithm::HS256);
     header.kid = Some(kid.to_owned());
     encode(&header, &claims, &key).unwrap()

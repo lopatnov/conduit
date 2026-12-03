@@ -24,7 +24,7 @@ fn parse_err(json: &str) -> String {
 fn single_form_port_only() {
     let cfg = parse(r#"{ "port": 8080 }"#);
     assert_eq!(cfg.sites.len(), 1);
-    assert_eq!(cfg.sites[0].port, Some(8080));
+    assert_eq!(cfg.sites[0].first_port(), Some(8080));
     assert!(cfg.global.is_none());
 }
 
@@ -32,8 +32,8 @@ fn single_form_port_only() {
 fn sites_array_form() {
     let cfg = parse(r#"[{ "port": 8080 }, { "port": 8081 }]"#);
     assert_eq!(cfg.sites.len(), 2);
-    assert_eq!(cfg.sites[0].port, Some(8080));
-    assert_eq!(cfg.sites[1].port, Some(8081));
+    assert_eq!(cfg.sites[0].first_port(), Some(8080));
+    assert_eq!(cfg.sites[1].first_port(), Some(8081));
     assert!(cfg.global.is_none());
 }
 
@@ -49,7 +49,7 @@ fn full_form_with_global() {
     let g = cfg.global.unwrap();
     assert_eq!(g.workers, Some(4));
     assert_eq!(g.shutdown_timeout_secs, Some(30));
-    assert_eq!(cfg.sites[0].port, Some(443));
+    assert_eq!(cfg.sites[0].first_port(), Some(443));
 }
 
 #[test]
@@ -67,7 +67,7 @@ fn full_form_admin_bind() {
 #[test]
 fn version_1_accepted() {
     let cfg = parse(r#"{ "version": 1, "port": 3000 }"#);
-    assert_eq!(cfg.sites[0].port, Some(3000));
+    assert_eq!(cfg.sites[0].first_port(), Some(3000));
 }
 
 #[test]
@@ -387,7 +387,7 @@ fn minimal_example() {
     let cfg = parse(
         r#"{ "port": 8080, "static": "./dist", "proxy": { "/api": "http://localhost:4000" } }"#,
     );
-    assert_eq!(cfg.sites[0].port, Some(8080));
+    assert_eq!(cfg.sites[0].first_port(), Some(8080));
     assert!(cfg.sites[0].static_files.is_some());
     assert!(cfg.sites[0].proxy.is_some());
 }

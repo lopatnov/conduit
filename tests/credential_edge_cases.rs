@@ -322,7 +322,6 @@ fn the_admin_token_refuses_every_wrong_bearer_length() {
 #[cfg(feature = "jwt")]
 #[test]
 fn jwt_refuses_tokens_signed_with_the_wrong_key_whatever_its_length_and_oversized_tokens() {
-    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
     let client = common::local_client();
     let secret = "e2e-secret-of-a-reasonable-length-0123456789";
     let srv = start(serde_json::json!({ "jwtAuth": { "secret": secret } }));
@@ -331,13 +330,16 @@ fn jwt_refuses_tokens_signed_with_the_wrong_key_whatever_its_length_and_oversize
         .expect("clock")
         .as_secs()
         + 3600) as usize;
+    // Signed by hand: jsonwebtoken 12 refuses to build a key from an empty secret, and an attacker is not bound by that.
     let token = |key: &[u8]| {
-        encode(
-            &Header::new(Algorithm::HS256),
-            &serde_json::json!({ "sub": "carol", "exp": exp }),
-            &EncodingKey::from_secret(key),
-        )
-        .expect("encode")
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        let head = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+        let body =
+            URL_SAFE_NO_PAD.encode(serde_json::json!({ "sub": "carol", "exp": exp }).to_string());
+        let input = format!("{head}.{body}");
+        let hmac_key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, key);
+        let sig = URL_SAFE_NO_PAD.encode(aws_lc_rs::hmac::sign(&hmac_key, input.as_bytes()));
+        format!("{input}.{sig}")
     };
     let bearer = |t: &str| hv(&format!("Bearer {t}"));
     let ok = status(

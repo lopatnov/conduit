@@ -18,6 +18,18 @@ use criterion::{criterion_group, criterion_main, Criterion};
 use http::{Method, StatusCode, Uri};
 use std::hint::black_box;
 
+// This benchmark compares owned `String`s against borrowed `&str`s — allocator work — so it runs on the allocator
+// the built binary ships (`src/main.rs`: mimalloc secure by default, or jemalloc when `--features jemalloc` is set).
+// A build with `--no-default-features` runs it on the system allocator, which is how the allocators themselves are
+// compared (see `docs/building.md`, the Allocator section, and `scripts/allocator-check.sh` for the binaries).
+#[cfg(all(feature = "mimalloc", not(feature = "jemalloc")))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[cfg(feature = "jemalloc")]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 #[allow(clippy::type_complexity)]
 fn before_88(
     method: &Method,

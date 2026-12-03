@@ -28,7 +28,7 @@ fn acme_sites(config: &AppConfig) -> Vec<AcmeSite<'_>> {
             let acme = tls.acme.as_ref()?;
             let domain = site.host.as_deref()?;
             Some(AcmeSite {
-                port: site.port.unwrap_or(443),
+                port: site.port_or(443),
                 domain,
                 challenge_port: tls.http_redirect_port.unwrap_or(80),
                 storage_dir: PathBuf::from(acme.storage.as_deref().unwrap_or("./certs")),

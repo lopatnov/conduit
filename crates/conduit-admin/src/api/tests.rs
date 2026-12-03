@@ -121,7 +121,7 @@ fn purge_keys_of_a_url_are_the_keys_the_request_path_stores() {
 fn listener_ports_follow_the_servers_defaults() {
     use conduit_config::schema::SiteConfig;
     let site = |port: Option<u16>| SiteConfig {
-        port,
+        port: port.map(Into::into),
         ..Default::default()
     };
     assert_eq!(listener_ports(&[]), vec![8080]);

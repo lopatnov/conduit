@@ -314,37 +314,51 @@ fn register_tcp_proxy_services(
             continue;
         };
         if tcp_cfg.targets.is_empty() {
-            tracing::warn!("TCP site on port {:?} has no targets — skipped", site.port);
+            tracing::warn!(
+                "TCP site on port {} has no targets — skipped",
+                site.port
+                    .map_or_else(|| "80".to_owned(), |port| port.to_string())
+            );
             continue;
         }
-        let port = site.port.unwrap_or(80);
-        let mut proxy = conduit_tcp::proxy::TcpProxy::new(tcp_cfg).with_port(port);
-        let addr = format!("0.0.0.0:{port}");
-        // Written before the service takes the proxy: it needs the settings only to bind the listener.
-        let tls_settings = tcp_tls_settings(site, port)?;
-        let terminates_tls = tls_settings.is_some();
+        // The ports the site listens on: one, or every port of its range. All are endpoints of one service, so the
+        // site's limits stay per site, and a bare-host target is reached on the port the client connected to.
+        let claim = site
+            .port
+            .unwrap_or_else(|| crate::config::schema::SitePort::single(80));
+        let mut proxy = conduit_tcp::proxy::TcpProxy::new(tcp_cfg).with_port(claim);
+        // Validate the cert/key pair and load the optional mTLS CA once for the whole site, then mint
+        // one `TlsSettings` per port (reusing the verified first settings and shared client verifier).
+        let mut prepared_tls = prepare_tcp_tls(site, claim.first())?;
+        let terminates_tls = prepared_tls.is_some();
         // With TLS the header comes before the handshake, so the pre-TLS hook reads it (and the relay does not);
         // without TLS the relay reads it.
         let hook = match (&site.proxy_protocol, terminates_tls) {
-            (Some(pp), true) => Some(PreTlsProxyProtocol::for_tcp_site(port, pp)?),
+            (Some(pp), true) => Some(PreTlsProxyProtocol::for_tcp_site(claim, pp)?),
             (Some(pp), false) => {
                 proxy = proxy.with_proxy_protocol(pp);
                 None
             }
             (None, _) => None,
         };
-        let mut tcp_svc = ListeningService::new(format!("Conduit TCP Proxy :{port}"), proxy);
-        match tls_settings {
-            Some(settings) => tcp_svc.add_tls_with_settings(&addr, None, settings),
-            None => tcp_svc.add_tcp(&addr),
+        let mut tcp_svc = ListeningService::new(format!("Conduit TCP Proxy :{claim}"), proxy);
+        let mut addr = String::with_capacity(16);
+        for port in claim.ports() {
+            use std::fmt::Write;
+            addr.clear();
+            let _ = write!(&mut addr, "0.0.0.0:{port}");
+            match &mut prepared_tls {
+                Some(tls) => tcp_svc.add_tls_with_settings(&addr, None, tls.next_settings()?),
+                None => tcp_svc.add_tcp(&addr),
+            }
         }
         if let Some(hook) = hook {
             tcp_svc.endpoints().set_pre_tls_callback(hook);
         }
         server.add_service(tcp_svc);
-        bound.push(port);
+        bound.extend(claim.ports());
         tracing::info!(
-            port,
+            port = %claim,
             targets = tcp_cfg.targets.join(", "),
             tls = terminates_tls,
             client_cert_required = site
@@ -359,16 +373,15 @@ fn register_tcp_proxy_services(
     Ok(bound)
 }
 
-/// The TLS settings of a `tcp` site that terminates TLS (`tls` with a certificate and key), or `None` for a plain one.
+/// Prepared TLS settings for a `tcp` site that terminates TLS (`tls` with a certificate and key), or `None` for plain.
 ///
 /// A site with a `tls` block and no certificate and key (or one with `acme`) is refused at validation; the error here is
 /// the second guard, so a port that was meant to be TLS can never come up as plaintext.
 #[cfg(feature = "tcp")]
-fn tcp_tls_settings(
+fn prepare_tcp_tls(
     site: &crate::config::schema::SiteConfig,
     port: u16,
-) -> anyhow::Result<Option<pingora_core::listeners::tls::TlsSettings>> {
-    use super::tls as tls_util;
+) -> anyhow::Result<Option<super::tls::PreparedTlsSettings<'_>>> {
     let Some(tls) = &site.tls else {
         return Ok(None);
     };
@@ -377,12 +390,19 @@ fn tcp_tls_settings(
             "tcp site on port {port} has a tls block without cert and key: not serving it as plaintext"
         );
     };
-    let settings = match &tls.client_auth {
-        Some(ca) => tls_util::make_tls_settings_with_client_auth(cert, key, false, ca),
-        None => tls_util::make_tls_settings(cert, key, false),
-    }
-    .map_err(|e| anyhow::anyhow!("TLS setup failed for tcp site on port {port}: {e}"))?;
-    Ok(Some(settings))
+    let prepared = super::tls::PreparedTlsSettings::new(cert, key, false, tls.client_auth.as_ref())
+        .map_err(|e| anyhow::anyhow!("TLS setup failed for tcp site on port {port}: {e}"))?;
+    Ok(Some(prepared))
+}
+
+#[cfg(all(test, feature = "tcp"))]
+fn tcp_tls_settings(
+    site: &crate::config::schema::SiteConfig,
+    port: u16,
+) -> anyhow::Result<Option<pingora_core::listeners::tls::TlsSettings>> {
+    prepare_tcp_tls(site, port)?
+        .map(|mut p| p.next_settings())
+        .transpose()
 }
 
 /// Register HTTP → HTTPS redirect services for sites with `tls.httpRedirectPort`.
@@ -395,9 +415,7 @@ fn register_http_redirect_services(
 ) -> Vec<u16> {
     let mut bound = Vec::new();
     for site in &config.sites {
-        let tls_port = site
-            .port
-            .unwrap_or(if site.tls.is_some() { 443 } else { 80 });
+        let tls_port = site.port_or(if site.tls.is_some() { 443 } else { 80 });
         if let Some(http_port) = site.tls.as_ref().and_then(|t| t.http_redirect_port) {
             let redirect = crate::server::redirect::RedirectProxy::for_sites(
                 tls_port,
@@ -622,6 +640,29 @@ mod tests {
         ]));
         let mut server = Server::new(None).expect("a server that is not run");
         assert!(register_tcp_proxy_services(&config, &mut server).is_err());
+    }
+
+    #[cfg(feature = "tcp")]
+    #[test]
+    fn tcp_port_range_reuses_prepared_tls_and_builds_every_listener() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = write_cert(&dir);
+        let pp = serde_json::json!({ "trustedSources": ["10.0.0.0/8"] });
+        let config = sites(serde_json::json!([{
+            "port": "9010-9012",
+            "tcp": { "targets": ["a"] },
+            "tls": { "cert": cert, "key": key, "clientAuth": { "ca": cert } },
+            "proxyProtocol": pp
+        }]));
+        let mut prepared = prepare_tcp_tls(&config.sites[0], 9010).unwrap().unwrap();
+        // Both the validated first settings and subsequent range settings must build cleanly.
+        let _ = prepared.next_settings().unwrap().build();
+        let _ = prepared.next_settings().unwrap().build();
+
+        let mut server = Server::new(None).expect("a server that is not run");
+        let bound = register_tcp_proxy_services(&config, &mut server).unwrap();
+        assert_eq!(bound, vec![9010, 9011, 9012]);
     }
 
     #[test]

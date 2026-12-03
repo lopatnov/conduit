@@ -284,6 +284,9 @@ Three differences from a file:
   `consumers`, `proxy.*.sticky.secret` and `metrics.token`. Prefer `jwtAuth` with a public JWKS URL or `forwardAuth`.
 - **No `global`.** Workers, the Admin API and the shutdown period belong to the pod, not to a site. Conduit supplies a
   config whose Admin API is on loopback with a token (see [Install](#install)).
+- **No port range on `port`.** A `port` is one number: a `tcp` site that listens on a range (`port: "5000-5010"`, see
+  [Port ranges](protocols.md#port-ranges-on-a-tcp-site)) needs a restart to open or close its listeners, which a live
+  `ConduitSite` update never does — write ranges in the pod's config file instead.
 
 ## What happens on every change
 
