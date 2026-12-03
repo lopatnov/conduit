@@ -4195,7 +4195,8 @@ sites:
 > **Port ranges:** on a `tcp` site, `port` may be a string range (`port: "5000-5010"`). Every port of the range
 > (at most 1024, never 0) is opened as its own listening socket — one file descriptor per port — and they all share one
 > proxy, so `maxConnections` and `maxConnectionsPerIp` count the whole site, not each port. A port that cannot be bound does not stop Conduit: one that is in use is warned about every second (naming it) and
-> retried for about half a minute, the site serving the ports already bound meanwhile; if it never frees, or the bind
+> retried for about half a minute, during which the site relays nothing (the ports already bound accept connections
+> that then hang, until every bind has succeeded); if it never frees, or the bind
 > fails some other way, Pingora panics that site's service (a `Failed to build listeners` line naming the port), the
 > site stops listening on every port of the range, and the process keeps running, as it does for any other listener,
 > so watch for that line or health-check the ports.
