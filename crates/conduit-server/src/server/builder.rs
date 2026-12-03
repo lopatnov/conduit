@@ -314,7 +314,11 @@ fn register_tcp_proxy_services(
             continue;
         };
         if tcp_cfg.targets.is_empty() {
-            tracing::warn!("TCP site on port {:?} has no targets — skipped", site.port);
+            tracing::warn!(
+                "TCP site on port {} has no targets — skipped",
+                site.port
+                    .map_or_else(|| "80".to_owned(), |port| port.to_string())
+            );
             continue;
         }
         // The ports the site listens on: one, or every port of its range. All are endpoints of one service, so the
