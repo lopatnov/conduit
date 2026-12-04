@@ -46,3 +46,56 @@ pub trait PortCrypto: Send + Sync {
     /// forever, and a swept peer simply renegotiates on its next datagram.
     fn sweep(&self, idle: Duration);
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    /// The seam's contract, checked without OpenSSL (the only real implementation lives behind the
+    /// `dtls` feature): a plain type implements the trait, works as `Arc<dyn PortCrypto>` — which is
+    /// what the port spec, the listen loop and the relay tasks hold — and honors the `Decrypted`
+    /// shape the proxy relays by.
+    struct Seal(&'static [u8]);
+
+    impl PortCrypto for Seal {
+        fn decrypt(&self, _peer: SocketAddr, datagram: &[u8]) -> Decrypted {
+            Decrypted {
+                payload: Some(datagram.to_vec()),
+                to_peer: vec![self.0.to_vec()],
+            }
+        }
+
+        fn encrypt(&self, _peer: SocketAddr, payload: &[u8]) -> Vec<Vec<u8>> {
+            vec![payload.to_vec()]
+        }
+
+        fn sweep(&self, _idle: Duration) {}
+    }
+
+    #[test]
+    fn the_seam_works_without_openssl() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Arc<dyn PortCrypto>>();
+
+        let port = Arc::new(Seal(b"flight")) as Arc<dyn PortCrypto>;
+        let peer: SocketAddr = "127.0.0.1:4433".parse().unwrap();
+
+        // A datagram decrypts to its payload plus the datagrams to write back to the peer.
+        let out = port.decrypt(peer, b"query");
+        assert_eq!(out.payload.as_deref(), Some(b"query".as_slice()));
+        assert_eq!(out.to_peer, vec![b"flight".to_vec()]);
+
+        // An application datagram seals for the wire, whole.
+        assert_eq!(port.encrypt(peer, b"answer"), vec![b"answer".to_vec()]);
+
+        // The sweep takes the site's idle timeout, or the default when the site has none.
+        port.sweep(DEFAULT_IDLE);
+
+        // The empty result is "this datagram changed nothing": no payload, no write-back.
+        let nothing = Decrypted::empty();
+        assert_eq!(nothing.payload, None);
+        assert!(nothing.to_peer.is_empty());
+    }
+}
