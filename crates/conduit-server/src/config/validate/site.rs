@@ -271,28 +271,7 @@ fn validate_udp_site(
     // A UDP site relays datagrams and runs no filter chain, so an access-control or traffic-control key on it
     // would be silently ignored: an operator who adds `ipFilter` to a DNS port would believe it is protected.
     // Refuse it. Per-client datagram limiting lives in `udp.rateLimitPerIp`.
-    let ignored = [
-        ("ipFilter", site.ip_filter.is_some()),
-        ("rateLimit", site.rate_limit.is_some()),
-        ("basicAuth", site.basic_auth.is_some()),
-        ("apiKey", site.api_key.is_some()),
-        ("jwtAuth", site.jwt_auth.is_some()),
-        ("forwardAuth", site.forward_auth.is_some()),
-        ("consumers", site.consumers.is_some()),
-        ("limits", site.limits.is_some()),
-        ("middleware", site.middleware.is_some()),
-    ];
-    for (key, present) in ignored {
-        if present {
-            errors.push(ValidationError::new(
-                format!("{prefix}.{key}"),
-                format!(
-                    "{key} does not apply to a udp site (it relays datagrams and runs no HTTP filters): remove it and \
-                     restrict who can reach the port with a firewall or network policy"
-                ),
-            ));
-        }
-    }
+    refuse_http_only_keys(site, prefix, "udp", "relays datagrams", errors);
 }
 
 /// Validate a TCP proxy site configuration.
@@ -324,6 +303,19 @@ fn validate_tcp_site(
     }
     // A TCP site relays bytes and runs no filter chain, so an access-control or traffic-control key on it would be
     // silently ignored: an operator who adds `ipFilter` to a database port would believe it is protected. Refuse it.
+    refuse_http_only_keys(site, prefix, "tcp", "relays bytes", errors);
+}
+
+/// The HTTP-only keys a passthrough site (`tcp`, `udp`) would silently ignore: refuse each one with the fix in
+/// the message. The two transports share the list and the shape of the refusal; only what the site relays and
+/// how a port is protected differ.
+fn refuse_http_only_keys(
+    site: &SiteConfig,
+    prefix: &str,
+    proto: &str,
+    relays: &str,
+    errors: &mut Vec<ValidationError>,
+) {
     let ignored = [
         ("ipFilter", site.ip_filter.is_some()),
         ("rateLimit", site.rate_limit.is_some()),
@@ -340,7 +332,7 @@ fn validate_tcp_site(
             errors.push(ValidationError::new(
                 format!("{prefix}.{key}"),
                 format!(
-                    "{key} does not apply to a tcp site (it relays bytes and runs no HTTP filters): remove it and \
+                    "{key} does not apply to a {proto} site (it {relays} and runs no HTTP filters): remove it and \
                      restrict who can reach the port with a firewall or network policy"
                 ),
             ));

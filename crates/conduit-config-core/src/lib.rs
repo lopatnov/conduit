@@ -26,4 +26,6 @@ pub mod parse;
 pub mod provider;
 pub mod redact;
 pub mod scheme;
+pub mod target;
+pub mod throttle;
 pub mod validation;

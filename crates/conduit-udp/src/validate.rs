@@ -3,10 +3,10 @@
 use conduit_config_core::validation::ValidationError;
 
 use crate::config::{PerIpRateLimit, UdpConfig};
-use crate::target::Target;
 
 /// Validate the `targets` and knobs of a UDP proxy site (`udp: { targets: [..] }`). `port_is_range`
-/// says the site listens on a port range, the only place a target may be a bare host (see [`Target`]).
+/// says the site listens on a port range, the only place a target may be a bare host (see
+/// [`crate::target::Target`]).
 ///
 /// The combination checks that need the whole site (`udp` next to `proxy` or `static`) stay in the
 /// root crate's `config::validate`, which calls this first, so the order of the reported errors is unchanged.
@@ -56,46 +56,17 @@ pub fn validate_udp(
             ));
         }
     }
-    for (i, t) in udp.targets.iter().enumerate() {
-        let at = format!("{prefix}.udp.targets[{i}]");
-        // Targets are "host:port" (or, on a port-range site, a bare host) — no URL scheme.
-        if ["http://", "https://", "ws://", "wss://"]
-            .iter()
-            .any(|scheme| t.starts_with(scheme))
-        {
-            errors.push(ValidationError::new(
-                at,
-                format!("UDP target \"{t}\" must be a plain host:port — no http:// prefix"),
-            ));
-            continue;
-        }
-        match Target::parse(t) {
-            Some(target) if target.is_bare_host() && !port_is_range => {
-                errors.push(ValidationError::new(
-                    at,
-                    format!(
-                        "UDP target \"{t}\" must include a port, e.g. \"host:53\". A host without a port is only for a \
-                         site with a port range (port: \"5000-5010\"), where it is reached on the port the client sent to"
-                    ),
-                ));
-            }
-            Some(_) => {}
-            None => errors.push(ValidationError::new(
-                at,
-                if port_is_range {
-                    format!(
-                        "UDP target \"{t}\" must be \"host:53\" (or \"[::1]:53\" for IPv6), or a host alone \
-                         (\"host\", \"[::1]\") to use the port the client sent to"
-                    )
-                } else {
-                    format!(
-                        "UDP target \"{t}\" must include a port, e.g. \"host:53\" \
-                         or \"[::1]:53\" for IPv6"
-                    )
-                },
-            )),
-        }
-    }
+    // Targets are "host:port" (or, on a port-range site, a bare host) — no URL scheme; the grammar and
+    // its messages are the two passthrough transports' shared ones (`conduit_config_core::target`).
+    crate::target::validate_targets(
+        "udp",
+        &udp.targets,
+        port_is_range,
+        "53",
+        "sent to",
+        &format!("{prefix}.udp"),
+        errors,
+    );
     if let Some(rate_limit) = &udp.rate_limit_per_ip {
         validate_rate_limit_per_ip(rate_limit, prefix, errors);
     }
