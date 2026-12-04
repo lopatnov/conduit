@@ -29,7 +29,9 @@ dashmap      = { workspace = true, optional = true }
 
 # DTLS termination (`dtls` feature): rustls has no DTLS, the OpenSSL backend
 # does (issue #757). Heavy C dependency — a real feature flag, per decision #31.
-openssl = { workspace = true, optional = true }
+# Vendored, so the feature builds everywhere without a system libssl.
+openssl = { workspace = true, optional = true, features = ["vendored"] }
+anyhow  = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio      = { workspace = true }
@@ -37,4 +39,4 @@ serde_json = { workspace = true }
 
 [features]
 udp = ["dep:async-trait", "dep:pingora-core", "dep:tokio", "dep:tracing", "dep:dashmap"]
-dtls = ["udp", "dep:openssl"]
+dtls = ["udp", "dep:openssl", "dep:anyhow"]

@@ -269,12 +269,20 @@ pub struct PortSpec {
     rate_limit: Option<Arc<IpRateLimiter>>,
     /// The PROXY protocol policy of the site (`None` = plain datagrams).
     proxy_policy: Option<ProxyPolicy>,
+    /// The transport crypto of the port (DTLS termination; `None` = plaintext datagrams).
+    pub crypto: Option<Arc<dyn crate::crypto::PortCrypto>>,
     pub sessions: Arc<SessionTable>,
     pub counters: Counters,
 }
 
 impl PortSpec {
-    pub fn new(site: usize, port: u16, cfg: &UdpConfig, proxy_policy: Option<ProxyPolicy>) -> Self {
+    pub fn new(
+        site: usize,
+        port: u16,
+        cfg: &UdpConfig,
+        proxy_policy: Option<ProxyPolicy>,
+        crypto: Option<Arc<dyn crate::crypto::PortCrypto>>,
+    ) -> Self {
         let limits = Limits::new(cfg.max_connections, cfg.max_connections_per_ip);
         Self {
             port,
@@ -287,16 +295,18 @@ impl PortSpec {
                 .as_ref()
                 .map(|rl| Arc::new(IpRateLimiter::new(rl))),
             proxy_policy,
+            crypto,
             sessions: SessionTable::new(limits),
             counters: Counters::default(),
         }
     }
 
-    /// The client address and payload a received datagram carries, or `None` when the PROXY protocol policy
-    /// drops it: a datagram from an address that is not a trusted source, or one that carries no valid header
-    /// (the header is required on every datagram). A `LOCAL` header is a health check of the load balancer
-    /// itself and keeps the address of the socket; a `PROXY` one replaces the address of the socket with the
-    /// client it names — for the session, the caps and the rate limit alike. DTLS decryption will slot in here.
+    /// The client address and payload a received (and, on a DTLS port, already decrypted) datagram carries, or
+    /// `None` when the PROXY protocol policy drops it: a datagram from an address that is not a trusted source,
+    /// or one that carries no valid header (the header is required on every datagram). A `LOCAL` header is a
+    /// health check of the load balancer itself and keeps the address of the socket; a `PROXY` one replaces the
+    /// address of the socket with the client it names — for the session, the caps and the rate limit alike. On a
+    /// DTLS port the peer is the client itself, so a header inside the decrypted payload trusts the DTLS peer.
     fn ingress<'a>(&self, datagram: &'a [u8], peer: SocketAddr) -> Option<(SocketAddr, &'a [u8])> {
         let Some(policy) = &self.proxy_policy else {
             return Some((peer, datagram));
@@ -400,25 +410,85 @@ async fn listen_loop(listen: Arc<UdpSocket>, spec: Arc<PortSpec>, mut shutdown: 
                 if let Some(rate_limit) = &spec.rate_limit {
                     rate_limit.sweep();
                 }
+                // A dead peer's DTLS engine must not live forever: the site's idle timeout, or the
+                // crypto default when the site never retires a quiet session.
+                if let Some(crypto) = &spec.crypto {
+                    crypto.sweep(spec.idle.unwrap_or(crate::crypto::DEFAULT_IDLE));
+                }
             }
             r = listen.recv_from(&mut buf) => match r {
                 Ok((n, peer)) => {
                     spec.counters.received.fetch_add(1, Ordering::Relaxed);
-                    let Some((client, payload)) = spec.ingress(&buf[..n], peer) else {
-                        continue;
-                    };
                     if n >= MAX_DATAGRAM {
                         // A full buffer is a datagram longer than any legal one (an IPv6 jumbogram): it was
                         // truncated by the receive, so its content is not the datagram the client sent.
                         spec.counters.oversized.fetch_add(1, Ordering::Relaxed);
                         continue;
                     }
-                    deliver(&listen, &spec, client, payload, &shutdown).await;
+                    // The transport crypto decrypts first (the payload it yields may carry a PROXY
+                    // protocol header, which ingress parses next), and its handshake or control
+                    // datagrams go straight back to the peer.
+                    let (datagram, downlink) = match &spec.crypto {
+                        Some(crypto) => {
+                            let feed = crypto.decrypt(peer, &buf[..n]);
+                            for out in &feed.to_peer {
+                                let _ = listen.send_to(out, peer).await;
+                            }
+                            match feed.payload {
+                                Some(payload) => (
+                                    payload,
+                                    Downlink::Crypto {
+                                        wire: peer,
+                                        crypto: Arc::clone(crypto),
+                                    },
+                                ),
+                                None => continue,
+                            }
+                        }
+                        None => (buf[..n].to_vec(), Downlink::Plain),
+                    };
+                    if let Some((client, payload)) = spec.ingress(&datagram, peer) {
+                        deliver(&listen, &spec, client, payload, &downlink, &shutdown).await;
+                    }
                 }
                 Err(e) => {
                     tracing::warn!(port = spec.port, error = %e, "UDP proxy: receive failed");
                 }
             },
+        }
+    }
+}
+
+/// How a session's relay task reaches its client: straight back over the listening socket, or sealed
+/// by the port's DTLS engine first. Pinned when the session's first datagram is delivered — a DTLS
+/// client keeps its wire address (its 5-tuple is its DTLS session), so the pin holds for the session.
+#[derive(Clone)]
+enum Downlink {
+    Plain,
+    Crypto {
+        wire: SocketAddr,
+        crypto: Arc<dyn crate::crypto::PortCrypto>,
+    },
+}
+
+/// Send one upstream datagram to `client`: plain, or sealed by the port's DTLS engine (one record per
+/// datagram) to the DTLS session's wire address. Nothing goes out for a peer whose engine is gone (it
+/// was swept or never finished its handshake) — the datagram is dropped, at-most-once, and the peer
+/// renegotiates on its next one.
+async fn send_downlink(
+    listen: &UdpSocket,
+    downlink: &Downlink,
+    client: SocketAddr,
+    payload: &[u8],
+) {
+    match downlink {
+        Downlink::Plain => {
+            let _ = listen.send_to(payload, client).await;
+        }
+        Downlink::Crypto { wire, crypto } => {
+            for datagram in crypto.encrypt(*wire, payload) {
+                let _ = listen.send_to(&datagram, *wire).await;
+            }
         }
     }
 }
@@ -430,6 +500,7 @@ async fn deliver(
     spec: &Arc<PortSpec>,
     client: SocketAddr,
     payload: &[u8],
+    downlink: &Downlink,
     shutdown: &ShutdownWatch,
 ) {
     // The per-client datagram limit comes before everything: a flood must not even reach the session table.
@@ -468,6 +539,7 @@ async fn deliver(
                 Arc::clone(listen),
                 Arc::clone(spec),
                 client,
+                downlink.clone(),
                 session.rx,
                 session.permit,
                 session.state,
@@ -522,6 +594,7 @@ async fn relay(
     listen: Arc<UdpSocket>,
     spec: Arc<PortSpec>,
     client: SocketAddr,
+    downlink: Downlink,
     mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
     _permit: crate::session::Permit,
     state: Arc<crate::session::SessionState>,
@@ -589,7 +662,7 @@ async fn relay(
                                 if spec.responses_per_packet > 0 {
                                     if outstanding > 0 {
                                         outstanding -= 1;
-                                        let _ = listen.send_to(&buf[..n], client).await;
+                                        send_downlink(&listen, &downlink, client, &buf[..n]).await;
                                         spec.counters.relayed_to_client.fetch_add(1, Ordering::Relaxed);
                                         if outstanding == 0 {
                                             // The expected answers are in: end the session early (nginx
@@ -602,7 +675,7 @@ async fn relay(
                                     // An upstream datagram nobody asked for is dropped: with
                                     // `responsesPerPacket` the operator vouched for one answer per packet.
                                 } else {
-                                    let _ = listen.send_to(&buf[..n], client).await;
+                                    send_downlink(&listen, &downlink, client, &buf[..n]).await;
                                     spec.counters.relayed_to_client.fetch_add(1, Ordering::Relaxed);
                                 }
                                 drained += 1;
@@ -856,7 +929,7 @@ mod tests {
 
     #[test]
     fn the_counters_snapshot_in_declaration_order() {
-        let spec = PortSpec::new(0, 53, &cfg(&["a:53"]), None);
+        let spec = PortSpec::new(0, 53, &cfg(&["a:53"]), None, None);
         spec.counters.received.fetch_add(2, Ordering::Relaxed);
         spec.counters.oversized.fetch_add(1, Ordering::Relaxed);
         spec.counters.proxy_dropped.fetch_add(3, Ordering::Relaxed);
@@ -865,7 +938,7 @@ mod tests {
 
     #[test]
     fn the_plain_path_keeps_the_client_and_the_whole_datagram() {
-        let spec = PortSpec::new(0, 53, &cfg(&["a:53"]), None);
+        let spec = PortSpec::new(0, 53, &cfg(&["a:53"]), None, None);
         let peer: SocketAddr = "192.0.2.1:5000".parse().unwrap();
         let datagram = b"hello";
         let (client, payload) = spec.ingress(datagram, peer).unwrap();
@@ -879,7 +952,7 @@ mod tests {
             trusted_sources: vec!["10.0.0.0/8".to_owned()],
             max_header_bytes: 4096,
         };
-        let spec = PortSpec::new(0, 53, &cfg(&["a:53"]), Some(policy));
+        let spec = PortSpec::new(0, 53, &cfg(&["a:53"]), Some(policy), None);
         // The load balancer (10.0.0.5) sends a datagram that claims the client is 192.0.2.1:5000.
         let mut body = Vec::new();
         body.extend_from_slice(&[192, 0, 2, 1]);
@@ -905,7 +978,7 @@ mod tests {
             trusted_sources: vec!["10.0.0.0/8".to_owned()],
             max_header_bytes: 4096,
         };
-        let spec = PortSpec::new(0, 53, &cfg(&["a:53"]), Some(policy));
+        let spec = PortSpec::new(0, 53, &cfg(&["a:53"]), Some(policy), None);
         let peer: SocketAddr = "192.0.2.1:40000".parse().unwrap();
         assert!(
             spec.ingress(b"plain datagram", peer).is_none(),

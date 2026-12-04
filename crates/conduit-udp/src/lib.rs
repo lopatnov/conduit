@@ -31,6 +31,10 @@ pub mod validate;
 pub mod warnings;
 
 #[cfg(feature = "udp")]
+pub mod crypto;
+#[cfg(feature = "dtls")]
+pub mod dtls;
+#[cfg(feature = "udp")]
 pub mod proxy;
 #[cfg(feature = "udp")]
 pub mod proxy_protocol;

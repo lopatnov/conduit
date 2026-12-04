@@ -428,6 +428,27 @@ fn register_udp_proxy_services(
             trusted_sources: pp.trusted_sources.clone(),
             max_header_bytes: pp.header_cap(),
         });
+        // The DTLS terminator is built here, synchronously, so a bad certificate or key pair fails
+        // the start-up with a clear error, as a busy port does. Validation refuses a `dtls` block
+        // without cert and key; the check here is the second guard, so the port cannot come up
+        // plaintext.
+        #[cfg(feature = "udp-dtls")]
+        let crypto: Option<std::sync::Arc<dyn conduit_udp::crypto::PortCrypto>> = match &udp_cfg
+            .dtls
+        {
+            None => None,
+            Some(dtls) => {
+                let (Some(cert), Some(key)) = (&dtls.cert, &dtls.key) else {
+                    anyhow::bail!(
+                            "site {site_index} on port {claim} has a udp.dtls block without cert and key: not serving it as plaintext",
+                            claim = claim
+                        );
+                };
+                Some(conduit_udp::dtls::DtlsTerminator::new(cert, key)?)
+            }
+        };
+        #[cfg(not(feature = "udp-dtls"))]
+        let crypto: Option<std::sync::Arc<dyn conduit_udp::crypto::PortCrypto>> = None;
         for port in claim.ports() {
             let socket = std::net::UdpSocket::bind(("0.0.0.0", port)).map_err(|e| {
                 anyhow::anyhow!("failed to bind UDP port {port} for a udp site: {e}")
@@ -437,6 +458,7 @@ fn register_udp_proxy_services(
                 port,
                 udp_cfg,
                 proxy_policy.clone(),
+                crypto.clone(),
             ));
             bindings.push(PortBinding {
                 std_socket: socket,
