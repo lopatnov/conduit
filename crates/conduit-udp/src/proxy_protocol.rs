@@ -85,20 +85,32 @@ fn v2_error(e: V2Error) -> Error {
 }
 
 /// The PROXY protocol policy of one site, as its relay tasks read it: the addresses or CIDRs whose header is
-/// believed, and the cap on the header of one datagram. The server maps the site's `proxyProtocol` block onto
-/// this when it builds the port (the cap default lives with the block's own config).
+/// believed — parsed once, when the port is built (`trusts` runs on every datagram, so the rules are held in
+/// their parsed [`conduit_config_core::cidr::Rule`] form, not re-read from their strings there) — and the cap
+/// on the header of one datagram. The server maps the site's `proxyProtocol` block onto this when it builds
+/// the port (the cap default lives with the block's own config).
 #[derive(Clone)]
 pub struct ProxyPolicy {
-    pub trusted_sources: Vec<String>,
+    trusted: Vec<conduit_config_core::cidr::Rule>,
     pub max_header_bytes: usize,
 }
 
 impl ProxyPolicy {
+    /// The policy for `trusted_sources` (an invalid rule matches nothing, exactly what
+    /// [`conduit_config_core::cidr::matches_rule`] answers for one) and the header cap.
+    pub fn new(trusted_sources: Vec<String>, max_header_bytes: usize) -> Self {
+        Self {
+            trusted: trusted_sources
+                .iter()
+                .filter_map(|rule| conduit_config_core::cidr::Rule::parse(rule))
+                .collect(),
+            max_header_bytes,
+        }
+    }
+
     /// `true` when the header of a datagram from `peer` is believed.
     pub fn trusts(&self, peer: &IpAddr) -> bool {
-        self.trusted_sources
-            .iter()
-            .any(|rule| conduit_config_core::cidr::matches_rule(peer, rule))
+        self.trusted.iter().any(|rule| rule.matches(peer))
     }
 }
 
