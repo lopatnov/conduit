@@ -6,6 +6,11 @@ Conduit has two ways to carry a protocol, and the first question for any protoco
 | ---- | ----------------- | ------------ | ------------- |
 | **HTTP** | Parses the request, runs the [filter chain](../README.md) (IP filter, rate limit, auth, scripts…), routes by host and path, load-balances, retries, caches. | The protocol is carried by HTTP: SSE, WebSocket, gRPC, GraphQL, HLS, WebRTC signalling. | `proxy:` or `static:` on a site |
 | **TCP** | Relays bytes in both directions. Never looks inside; none of the HTTP features apply. Needs `--features tcp`. | Anything else on a TCP port: databases, brokers, mail, FTP, SSH, RTMP. | `tcp:` on a site, one port or a range per site |
+| **UDP** | Relays datagrams: a client `IP:port` is pinned to one upstream for its session's life, at-most-once both ways. Caps and per-IP rate limit; optional DTLS termination. Needs `--features udp`. | Datagram protocols: DNS, QUIC (HTTP/3), NTP, syslog, VPN tunnels, game servers. | `udp:` on a site, one port or a range per site |
+
+A `udp` site binds a **UDP** socket, a different OS port space from the TCP sockets of HTTP and `tcp` sites: a `udp`
+site may share a port *number* with them (that is the HTTP/3 shape below). Two `udp` sites that claim the same port
+are refused at validation, as two TCP sites are.
 
 | Protocol | Mode | What you set | Tested by |
 | -------- | ---- | ------------ | --------- |
@@ -15,7 +20,10 @@ Conduit has two ways to carry a protocol, and the first question for any protoco
 | [GraphQL](#graphql) | HTTP | nothing special; subscriptions use WebSocket or SSE | covered by the WebSocket and SSE checks |
 | [WebDAV](#webdav) | HTTP | `limits.maxBodyBytes` for uploads; keep the upstream at the same path | `scripts/e2e/webdav.sh` |
 | [HLS / DASH](#hls-and-dash) | HTTP (`static:` or `proxy:`) | `staticOptions.maxAge` | by hand (see below) |
-| [WebRTC](#webrtc) | HTTP for signalling; media is UDP and peer-addressed, see [WebRTC](#webrtc) | — | signalling is WebSocket |
+| [WebRTC](#webrtc) | HTTP/WS for signalling; SFU media through a [`udp` site](#udp-datagram-protocols) | one `udp` site over the SFU's ICE port range; never `udp.dtls` | the relay by `tests/udp.rs`; an SFU by hand |
+| [DNS](#dns) | UDP (`udp:`), plus a `tcp` site on the same port for TC fallback | one `udp` site on 53 | the relay by `tests/udp.rs`; resolvers by hand |
+| [HTTP/3 (QUIC)](#http3-quic) | UDP (`udp:`) for QUIC; HTTP on the TCP port of the same number | one `udp` site on the QUIC port, no crypto settings | the relay by `tests/udp.rs`; browsers by hand |
+| [OpenVPN / WireGuard](#openvpn-and-wireguard) | UDP (`udp:`) | one `udp` site on 1194 / 51820, `idleTimeoutSecs` to fit the tunnel | the relay by `tests/udp.rs`; tunnels by hand |
 | [RTMP](#rtmp) | TCP | one site on port 1935 | `scripts/e2e/protocols.sh` |
 | [MQTT](#mqtt) | TCP (or WebSocket) | one site on 1883 / 8883 | `scripts/e2e/protocols.sh` |
 | [PostgreSQL](#postgresql) | TCP | one site on 5432 | `scripts/e2e/protocols.sh` |
@@ -25,7 +33,10 @@ Conduit has two ways to carry a protocol, and the first question for any protoco
 | [SFTP / SSH](#sftp-and-ssh) | TCP | one site on 22 | `scripts/e2e/protocols.sh` |
 
 The e2e scenarios run Conduit in a Docker network against small servers (for the wire protocols, servers that answer the
-opening exchange of the real protocol, not a full database). `scripts/e2e/run.sh` runs them.
+opening exchange of the real protocol, not a full database). `scripts/e2e/run.sh` runs them. There is no Docker e2e
+scenario for the UDP protocols yet: the datagram relay they ride — session pinning, caps, the per-IP rate limit, port
+ranges and DTLS with a real client — is exercised by `tests/udp.rs` against a live server, and the protocols below are
+described by hand.
 
 ## What a TCP site does and does not do
 
@@ -59,7 +70,7 @@ a site of their own. Do not list a primary and a replica together: Conduit does 
   at once, before any upstream is tried. Neither is set by default (the operating system's limit on open files still applies).
   A connection that has been quiet in **both** directions for `idleTimeoutSecs` is closed: 3600 (one hour) by default, `0` for
   never. A long-lived idle connection (an SSH session left open, a database pool) needs a larger value or `0`.
-- No UDP **on a TCP site**. One `sites` entry is one port, or on a TCP site a range of them (see [Port ranges](#port-ranges-on-a-tcp-site)). UDP datagram forwarding is a separate site kind, the [`udp` site](configuration.md#udp-proxy) — but it relays datagrams, it is not a stream: see [What a TCP site does and does not do](#what-a-tcp-site-does-and-does-not-do) for when either is the wrong tool.
+- No UDP **on a TCP site**. One `sites` entry is one port, or on a TCP site a range of them (see [Port ranges](#port-ranges-on-a-tcp-site)). UDP datagram forwarding is a separate site kind, the [`udp` site](configuration.md#udp-proxy) — see [UDP datagram protocols](#udp-datagram-protocols) for what fits it.
 - Several upstreams are load-balanced per **connection**, not per message, and a target that fails to connect is passed
   over for a few seconds (see [TCP Proxy](configuration.md#tcp-proxy)). A connection that is already relayed is never
   moved. For a database that means Conduit balances connections, not queries; it knows nothing of primary or replica roles.
@@ -128,6 +139,116 @@ sites:
 Shown by `tests/tcp_port_ranges.rs` (real server: every port of a range answers, validation refusals) and
 `scripts/e2e/tcp-port-ranges.sh` (a backend container listening on the same numbers as the
 Conduit container's range, so a bare-host target is reached on the port the client connected to).
+
+## UDP datagram protocols
+
+A [`udp` site](configuration.md#udp-proxy) relays datagrams, and it is a datagram relay — not a stream and not HTTP:
+
+- A **session** is one client `IP:port`. Its first datagram picks an upstream (by the strategy) and the whole session
+  stays pinned to it, so a multi-datagram exchange (a QUIC or VPN handshake, a DNS query and its answer) reaches one
+  upstream. Delivery is **at-most-once**: a datagram that cannot be sent is retried on the remaining targets once each
+  and then dropped — there is no retransmission, which is safe because every protocol below retransmits its own.
+- A session that is quiet in **both** directions for `idleTimeoutSecs` — **20 s by default, not the TCP hour** — is
+  retired and its upstream socket closed. Each session holds one file descriptor.
+- `maxConnections`, `maxConnectionsPerIp` and `rateLimitPerIp` are caps of the **site**, shared by every port of a
+  [range](configuration.md#udp-proxy); `maxConnectionsPerIp` counts IPv6 clients per /64 and a mapped address as the
+  IPv4 it carries.
+- None of the HTTP features apply, as on a TCP site — and there is no PROXY protocol written to the upstream, so
+  address-based rules at the backend see Conduit. `proxyProtocol` may be **read** from a load balancer in front
+  ([v2 header on every datagram](configuration.md#udp-proxy)).
+- A site-level `tls` block is refused: TLS over UDP is DTLS, and the certificate goes on [`udp.dtls`](configuration.md#udp-proxy)
+  (`--features udp-dtls`) — clients then handshake DTLS with Conduit and the decrypted datagrams are proxied in the
+  clear, as TLS termination does on HTTP sites. Never set `udp.dtls` for a protocol whose DTLS is end to end (WebRTC).
+
+What fits a `udp` site: every client talking to **one upstream address** for a while — resolvers, NTP, syslog, QUIC
+servers, VPN concentrators, game servers behind a port range, CoAP gateways (with `udp.dtls`). What does not:
+peer-to-peer media (every peer is another upstream), and protocols whose server hands the client an address to
+reconnect to that is not Conduit's.
+
+### DNS
+
+```yaml
+sites:
+  - port: 53
+    udp:
+      targets: ["dns-primary.internal:53", "dns-replica.internal:53"]
+      maxConnectionsPerIp: 20
+      rateLimitPerIp: { limit: 100, windowSecs: 1, burst: 20 }
+  - port: 53
+    tcp: { targets: ["dns-primary.internal:53", "dns-replica.internal:53"] }
+```
+
+- A client's query and its answer cross one pinned session; with several resolvers the strategy picks per session, not
+  per query. DNS clients retransmit, so at-most-once relay costs nothing.
+- `responsesPerPacket: 1` retires the session (and its upstream socket) as soon as one answer came back — a strict
+  request/response shape. The default (`0`, never end early) is equally correct and also passes a resolver that speaks
+  first.
+- **Keep a `tcp` site on 53 next to it.** A response that does not fit the client's EDNS0 payload is truncated: the
+  server sets the TC bit and a correct client retries over TCP, which a `udp` site cannot carry. The two sites share
+  the port number; one binds TCP, the other UDP.
+- The per-IP datagram rate limit is the anti-amplification knob: a spoofed source address can only spend the bucket of
+  the address it claims, and `maxConnectionsPerIp` bounds the sessions one address can pin.
+- The upstream sees Conduit's address as the client. `proxyProtocol` (v2) from a UDP load balancer works, see
+  [PROXY protocol](configuration.md#proxy-protocol).
+
+### HTTP/3 (QUIC)
+
+QUIC is UDP with TLS 1.3 inside its datagrams, so a `udp` site relays it with **no crypto settings at all** — do not
+set `udp.dtls`: the handshake is QUIC's own, there is no DTLS on the wire.
+
+```yaml
+sites:
+  - port: 443
+    host: app.example.com
+    tls: { cert: ./cert.pem, key: ./key.pem }
+    proxy: { "/": { targets: ["http://app.internal:8000"] } }
+  - port: 443
+    udp:
+      targets: ["quic.internal:443"]
+      idleTimeoutSecs: 60
+```
+
+Two sites may share the port **number**: the first binds TCP 443, the second UDP 443 — the same shape as every HTTP/3
+server. Conduit refuses two `udp` sites on one port, but never a `udp` site next to a TCP or HTTP one.
+
+- The browser discovers HTTP/3 through the backend's `Alt-Svc: h3=":443"` header, which the HTTP site passes through
+  unchanged; from then on it sends QUIC datagrams to Conduit's UDP port 443.
+- One QUIC connection is one client `IP:port` — one pinned session, one upstream socket. Conduit never inspects,
+  decrypts or re-assembles QUIC packets; the upstream terminates QUIC and its TLS.
+- A client that changes networks gets a new source address and opens a new session to a new upstream socket; the QUIC
+  connection survives on the upstream through its connection IDs — that is QUIC's own migration mechanism, and it is
+  what makes the at-most-once relay invisible here.
+- `idleTimeoutSecs` must be longer than the QUIC idle timeout the server advertises, or Conduit retires the pinned
+  upstream socket under a live connection (the next datagram opens a new one, QUIC retransmits, but the path resets).
+  60 s covers most servers' 30 s default; `0` never retires.
+- The upstream sees Conduit's address as every client's; client-IP rules at the backend need the [PROXY
+  protocol](configuration.md#proxy-protocol) behind a UDP load balancer, or Conduit to be the only address that can
+  reach the upstream.
+
+### OpenVPN and WireGuard
+
+```yaml
+sites:
+  - port: 51820
+    udp:
+      targets: ["wg.internal:51820"]
+      idleTimeoutSecs: 0        # a tunnel sits quiet between exchanges
+```
+
+- Both protocols bring their own encryption, so no site crypto is configured: Conduit relays the tunnel's datagrams as
+  they are, and the tunnel's TLS (OpenVPN) or noise handshake (WireGuard) stays end to end.
+- One tunnel is one client address: one pinned session, one upstream socket. A client whose NAT rebinds its port opens
+  a second session to a second upstream socket; the VPN server takes it as a roaming peer (WireGuard pins the latest
+  endpoint) or a reconnect (OpenVPN `float`), so tunnels survive it.
+- **WireGuard handshakes must always reach the same server.** Do not list several WireGuard peers as targets of one
+  site: a handshake answered by the other peer is discarded by the client. One target, or one site per server.
+  (OpenVPN has the same constraint in practice: a control channel answered by another concentrator fails the
+  handshake.)
+- Keepalives: WireGuard sends `PersistentKeepalive` only when configured (default off, 25 s), so a quiet tunnel dies
+  from the 20 s default `idleTimeoutSecs` between exchanges — set `0` or a value above the keepalive. OpenVPN's
+  `keepalive` (10 s by default) keeps the default busy.
+- The VPN server sees Conduit's address as every client's endpoint; its ACLs work on identities — certificates,
+  WireGuard public keys — not on addresses.
 
 ## Server-Sent Events (SSE)
 
@@ -304,12 +425,31 @@ separate prefixes if you want to cache one and not the other.
 
 ## WebRTC
 
-Only the **signalling** goes through Conduit: it is HTTP or WebSocket (see above). The **media** is UDP (ICE, DTLS, SRTP),
-and it is peer-addressed: every browser exchanges datagrams with every other browser and the SFU, not with one upstream
-address, so a [`udp` site](configuration.md#udp-proxy) (one pinned upstream per client) does not fit it. Media must reach
-the peers or the SFU/TURN server directly (open its UDP port range) or
-through a TURN server. A TURN server that listens on TCP can be reached through a [TCP site](#what-a-tcp-site-does-and-does-not-do),
-which Conduit relays like any TCP port (not tested).
+Two different carries, and Conduit fronts each its own way:
+
+- **Signalling** is HTTP or WebSocket (see above): SDP offers and answers, ICE candidates.
+- **Media** is UDP (ICE, DTLS-SRTP). With an SFU (mediasoup, Janus, LiveKit) every client sends its datagrams to one
+  SFU address — which is exactly the [`udp` site](#udp-datagram-protocols) shape, one pinned upstream per client:
+
+```yaml
+sites:
+  - port: "50000-50100"      # the SFU's ICE-UDP port range
+    udp: { targets: ["sfu.internal"] }   # bare host: reached on the port the client sent to
+```
+
+Never set `udp.dtls` here: the DTLS handshake inside WebRTC is **end to end** between client and SFU and derives the
+SRTP keys — terminating it in Conduit would leave the SFU speaking SRTP to a proxy that cannot. The datagrams must
+pass through sealed.
+
+- The SFU must announce **Conduit's** address as its ICE candidate (it travels in the signalling, so it is the SFU's
+  configured public/advertised address), and its UDP port range must stay inside the site's range; each advertised
+  port is one listening socket of the range site, so `maxConnections` and `rateLimitPerIp` count the whole range.
+- Browser-to-browser mesh (every peer another endpoint) does not pass through a proxy at all; that traffic goes direct
+  or through a TURN server.
+- A TURN server that listens on TCP can be reached through a [TCP site](#what-a-tcp-site-does-and-does-not-do), which
+  Conduit relays like any TCP port (not tested).
+- The relay underneath is exercised by `tests/udp.rs` (a live server: port ranges, bare-host targets, caps); an SFU
+  behind it has not been part of an e2e scenario — check your SFU's advertised-address setting by hand.
 
 ## RTMP
 
@@ -418,10 +558,15 @@ If Conduit's own host needs SSH on port 22, put Conduit on another port (`ssh -p
 
 These are gaps rather than choices; each is a candidate feature:
 
-- An access filter (IP allow/deny) on TCP sites, and TLS **to** the upstream of a TCP site (TLS termination on the client side
-  works, see [TLS on a TCP site](#tls-on-a-tcp-site)). UDP proxying exists as a separate site kind ([`udp`](configuration.md#udp-proxy)),
-  but not DTLS **to** the upstream of a `udp` site (see [Not supported on a UDP site](configuration.md#udp-proxy)).
-- Writing the PROXY protocol to an HTTP upstream (receiving it works on plain HTTP, TLS and `tcp` sites, see
+- An access filter (IP allow/deny) on `tcp` and `udp` sites. A `udp` site has `maxConnectionsPerIp` and
+  `rateLimitPerIp` against floods, but no allow/deny list; restrict who can reach the port with a firewall or network
+  policy.
+- TLS **to** the upstream of a `tcp` site, and DTLS **to** the upstream of a `udp` site (DTLS/TLS termination on the
+  client side works, see [TLS on a TCP site](#tls-on-a-tcp-site) and [`udp.dtls`](configuration.md#udp-proxy)).
+- Writing the PROXY protocol to an HTTP upstream, and writing it to a `udp` site's upstream (receiving it works on
+  plain HTTP, TLS, `tcp` and `udp` sites; a `tcp` site writes it with `tcp.sendProxyProtocol`, see
   [PROXY protocol](configuration.md#proxy-protocol)).
-- Active health probes that speak h2c or TLS (a TLS upstream is probed by connecting only), or a TCP-level probe for TCP sites.
+- Active health probes that speak h2c or TLS (a TLS upstream is probed by connecting only), a TCP-level probe for TCP
+  sites, and any health probe for a `udp` site (targets are trusted to answer; a target that refuses a datagram is
+  passed over for that datagram and the ones after it, see the [UDP proxy](configuration.md#udp-proxy)).
 - A per-route custom CA for `upstreamTls` (only `verify: false` or the process-wide roots: the system store, or the file in `SSL_CERT_FILE`). The host needs a non-empty root store even with `verify: false`; see [Upstream TLS verification](configuration.md#upstream-tls-verification).

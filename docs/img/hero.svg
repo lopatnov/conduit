@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 612" role="img" aria-labelledby="t d">
   <title id="t">Where Conduit sits</title>
-  <desc id="d">Clients connect to Conduit over HTTP/1.1, HTTP/2, WebSocket or raw TCP. Inside one Conduit process, listeners hand each request to an ordered chain of guards and a router, which picks a handler: reverse proxy, TCP proxy, static files or upload. The proxy handlers forward to your services and the file handlers use files on disk. Redis and an identity provider are optional. Logs, Prometheus metrics, OpenTelemetry traces, the Admin API and hot reload sit alongside the request path. Configuration comes from a YAML or JSON file or from Kubernetes ConduitSite resources.</desc>
+  <desc id="d">Clients connect to Conduit over HTTP/1.1, HTTP/2, WebSocket, raw TCP or UDP datagrams. Inside one Conduit process, listeners hand each request to an ordered chain of guards and a router, which picks a handler: reverse proxy, TCP or UDP proxy, static files or upload. The proxy handlers forward to your services and the file handlers use files on disk. Redis and an identity provider are optional. Logs, Prometheus metrics, OpenTelemetry traces, the Admin API and hot reload sit alongside the request path. Configuration comes from a YAML or JSON file or from Kubernetes ConduitSite resources.</desc>
   <defs>
     <marker id="ar" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="var(--muted)"/></marker>
     <marker id="ar-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="var(--blue)"/></marker>
@@ -71,7 +71,7 @@ text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fil
   <text x="104" y="322" class="s" text-anchor="middle">over</text>
   <g class="gray"><rect class="chip" x="34" y="332" width="140" height="20" rx="10"/><text class="chipt" x="104.0" y="346.0">HTTP/1.1 · HTTP/2</text></g>
   <g class="gray"><rect class="chip" x="34" y="358" width="140" height="20" rx="10"/><text class="chipt" x="104.0" y="372.0">WebSocket</text></g>
-  <g class="gray"><rect class="chip" x="34" y="384" width="140" height="20" rx="10"/><text class="chipt" x="104.0" y="398.0">TCP (raw)</text></g>
+  <g class="gray"><rect class="chip" x="34" y="384" width="140" height="20" rx="10"/><text class="chipt" x="104.0" y="398.0">TCP · UDP (raw)</text></g>
   <g class="blue"><path class="lnA" d="M190 250 L222 250" marker-end="url(#ar-blue)" marker-start="url(#ar-blue)"/></g>
   <g class="purple"><rect class="zone" x="20" y="446" width="168" height="146" rx="14"/>
   <text class="cap" x="36" y="468">CONFIGURATION</text>
@@ -142,8 +142,8 @@ text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fil
   <rect class="card" x="490" y="186" width="266" height="66" rx="9"/>
   <rect class="acc" x="490" y="196" width="3.4" height="46" rx="1.7"/>
   <g class="None" transform="translate(504 196) scale(0.833)"><g class="ico"><path d="M4 8h14l-3.500-3.500M20 16H6l3.500 3.500"/></g></g>
-  <text class="b" x="532" y="211">TCP proxy</text>
-  <text class="m" x="504" y="232">raw TCP passthrough (MySQL, SMTP …)</text>
+  <text class="b" x="532" y="211">TCP · UDP proxy</text>
+  <text class="m" x="504" y="232">raw passthrough (MySQL, SMTP, DNS …)</text>
   </g>
   <g class="green">
   <rect class="card" x="490" y="264" width="266" height="84" rx="9"/>

@@ -4365,10 +4365,17 @@ sites:
 > and limits) are built once at start, like the TCP ones. Adding, removing or changing a `udp` site
 > needs a restart (see [Hot reload](#hot-reload)).
 
+> **Port numbers are per protocol.** A `udp` site binds a UDP socket, a `tcp` or HTTP site a TCP
+> socket, so they may share a port *number* — the HTTP/3 shape (HTTP/2 on TCP 443, QUIC on UDP 443)
+> is one `udp` site next to an HTTP site on the same port. Two `udp` sites that claim the same port
+> (a range against a range or a single port) are refused at validation, like two `tcp` sites.
+
 > **Not supported on a UDP site:** TLS **to** the upstream (DTLS to the upstream would be a second
 > termination side; the upstream sees Conduit's address, there is no `sendProxyProtocol` for UDP yet),
-> and HTTP/1-style access control. See the [protocol guide](protocols.md#what-a-tcp-site-does-and-does-not-do)
-> for when a datagram proxy is the wrong tool (WebRTC media is peer-addressed, see [WebRTC](protocols.md#webrtc)).
+> an IP allow/deny filter (`rateLimitPerIp` and `maxConnectionsPerIp` are what a `udp` site has), and
+> any health probe of the targets. See the [protocol guide](protocols.md#udp-datagram-protocols) for
+> which datagram protocols fit (DNS, HTTP/3, VPN tunnels) and which do not (WebRTC media is
+> peer-addressed, see [WebRTC](protocols.md#webrtc)).
 
 ---
 
