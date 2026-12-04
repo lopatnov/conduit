@@ -36,6 +36,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::config::UdpConfig;
+use crate::proxy_protocol::{parse_datagram, Header, ProxyPolicy};
 use crate::ratelimit::IpRateLimiter;
 use crate::session::{Limits, SessionTable};
 use crate::target::Target;
@@ -218,6 +219,8 @@ pub struct Counters {
     pub relayed_to_client: AtomicU64,
     /// Datagrams dropped because they did not fit [`MAX_DATAGRAM`] (an IPv6 jumbogram).
     pub oversized: AtomicU64,
+    /// Datagrams dropped by the PROXY protocol policy: not from a trusted source, or carrying no valid header.
+    pub proxy_dropped: AtomicU64,
     /// Datagrams dropped by `rateLimitPerIp`.
     pub rate_dropped: AtomicU64,
     /// Sessions the caps refused (`maxConnections`, `maxConnectionsPerIp`).
@@ -239,6 +242,7 @@ impl Counters {
             self.relayed_to_upstream.load(Ordering::Relaxed),
             self.relayed_to_client.load(Ordering::Relaxed),
             self.oversized.load(Ordering::Relaxed),
+            self.proxy_dropped.load(Ordering::Relaxed),
             self.rate_dropped.load(Ordering::Relaxed),
             self.cap_refused.load(Ordering::Relaxed),
             self.queue_dropped.load(Ordering::Relaxed),
@@ -263,12 +267,14 @@ pub struct PortSpec {
     /// Upstream datagrams expected per client datagram; `0` = never end a session early.
     responses_per_packet: u32,
     rate_limit: Option<Arc<IpRateLimiter>>,
+    /// The PROXY protocol policy of the site (`None` = plain datagrams).
+    proxy_policy: Option<ProxyPolicy>,
     pub sessions: Arc<SessionTable>,
     pub counters: Counters,
 }
 
 impl PortSpec {
-    pub fn new(site: usize, port: u16, cfg: &UdpConfig) -> Self {
+    pub fn new(site: usize, port: u16, cfg: &UdpConfig, proxy_policy: Option<ProxyPolicy>) -> Self {
         let limits = Limits::new(cfg.max_connections, cfg.max_connections_per_ip);
         Self {
             port,
@@ -280,15 +286,37 @@ impl PortSpec {
                 .rate_limit_per_ip
                 .as_ref()
                 .map(|rl| Arc::new(IpRateLimiter::new(rl))),
+            proxy_policy,
             sessions: SessionTable::new(limits),
             counters: Counters::default(),
         }
     }
 
-    /// The client address and payload a received datagram carries. The plain path forwards the datagram as it
-    /// came; the PROXY protocol and DTLS paths replace the client address (and decrypt) here.
-    fn ingress<'a>(&self, datagram: &'a [u8], peer: SocketAddr) -> (SocketAddr, &'a [u8]) {
-        (peer, datagram)
+    /// The client address and payload a received datagram carries, or `None` when the PROXY protocol policy
+    /// drops it: a datagram from an address that is not a trusted source, or one that carries no valid header
+    /// (the header is required on every datagram). A `LOCAL` header is a health check of the load balancer
+    /// itself and keeps the address of the socket; a `PROXY` one replaces the address of the socket with the
+    /// client it names — for the session, the caps and the rate limit alike. DTLS decryption will slot in here.
+    fn ingress<'a>(&self, datagram: &'a [u8], peer: SocketAddr) -> Option<(SocketAddr, &'a [u8])> {
+        let Some(policy) = &self.proxy_policy else {
+            return Some((peer, datagram));
+        };
+        if !policy.trusts(&peer.ip()) {
+            self.counters.proxy_dropped.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        let parsed = match parse_datagram(datagram, policy.max_header_bytes) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                self.counters.proxy_dropped.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+        };
+        let client = match parsed.header {
+            Header::Local => peer,
+            Header::Proxy { source, .. } => source,
+        };
+        Some((client, parsed.payload))
     }
 }
 
@@ -376,7 +404,9 @@ async fn listen_loop(listen: Arc<UdpSocket>, spec: Arc<PortSpec>, mut shutdown: 
             r = listen.recv_from(&mut buf) => match r {
                 Ok((n, peer)) => {
                     spec.counters.received.fetch_add(1, Ordering::Relaxed);
-                    let (client, payload) = spec.ingress(&buf[..n], peer);
+                    let Some((client, payload)) = spec.ingress(&buf[..n], peer) else {
+                        continue;
+                    };
                     if n >= MAX_DATAGRAM {
                         // A full buffer is a datagram longer than any legal one (an IPv6 jumbogram): it was
                         // truncated by the receive, so its content is not the datagram the client sent.
@@ -826,20 +856,67 @@ mod tests {
 
     #[test]
     fn the_counters_snapshot_in_declaration_order() {
-        let spec = PortSpec::new(0, 53, &cfg(&["a:53"]));
+        let spec = PortSpec::new(0, 53, &cfg(&["a:53"]), None);
         spec.counters.received.fetch_add(2, Ordering::Relaxed);
         spec.counters.oversized.fetch_add(1, Ordering::Relaxed);
-        assert_eq!(spec.counters.snapshot(), vec![2, 0, 0, 1, 0, 0, 0, 0, 0]);
+        spec.counters.proxy_dropped.fetch_add(3, Ordering::Relaxed);
+        assert_eq!(spec.counters.snapshot(), vec![2, 0, 0, 1, 3, 0, 0, 0, 0, 0]);
     }
 
     #[test]
     fn the_plain_path_keeps_the_client_and_the_whole_datagram() {
-        let spec = PortSpec::new(0, 53, &cfg(&["a:53"]));
+        let spec = PortSpec::new(0, 53, &cfg(&["a:53"]), None);
         let peer: SocketAddr = "192.0.2.1:5000".parse().unwrap();
         let datagram = b"hello";
-        let (client, payload) = spec.ingress(datagram, peer);
+        let (client, payload) = spec.ingress(datagram, peer).unwrap();
         assert_eq!(client, peer);
         assert_eq!(payload, datagram.as_slice());
+    }
+
+    #[test]
+    fn a_header_from_a_trusted_load_balancer_replaces_the_client_address() {
+        let policy = ProxyPolicy {
+            trusted_sources: vec!["10.0.0.0/8".to_owned()],
+            max_header_bytes: 4096,
+        };
+        let spec = PortSpec::new(0, 53, &cfg(&["a:53"]), Some(policy));
+        // The load balancer (10.0.0.5) sends a datagram that claims the client is 192.0.2.1:5000.
+        let mut body = Vec::new();
+        body.extend_from_slice(&[192, 0, 2, 1]);
+        body.extend_from_slice(&[10, 0, 0, 5]);
+        body.extend_from_slice(&5000u16.to_be_bytes());
+        body.extend_from_slice(&53u16.to_be_bytes());
+        let mut datagram = crate::proxy_protocol::V2_SIGNATURE.to_vec();
+        datagram.push(0x21); // PROXY
+        datagram.push(0x12); // INET + DGRAM
+        datagram.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        datagram.extend_from_slice(&body);
+        datagram.extend_from_slice(b"payload");
+        let peer: SocketAddr = "10.0.0.5:40000".parse().unwrap();
+        let (client, payload) = spec.ingress(&datagram, peer).unwrap();
+        assert_eq!(client.ip().to_string(), "192.0.2.1");
+        assert_eq!(client.port(), 5000);
+        assert_eq!(payload, b"payload");
+    }
+
+    #[test]
+    fn a_datagram_from_an_untrusted_source_or_without_a_header_is_dropped() {
+        let policy = ProxyPolicy {
+            trusted_sources: vec!["10.0.0.0/8".to_owned()],
+            max_header_bytes: 4096,
+        };
+        let spec = PortSpec::new(0, 53, &cfg(&["a:53"]), Some(policy));
+        let peer: SocketAddr = "192.0.2.1:40000".parse().unwrap();
+        assert!(
+            spec.ingress(b"plain datagram", peer).is_none(),
+            "an untrusted source is not believed"
+        );
+        let lb: SocketAddr = "10.0.0.5:40000".parse().unwrap();
+        assert!(
+            spec.ingress(b"no header", lb).is_none(),
+            "a trusted source still has to carry the header"
+        );
+        assert_eq!(spec.counters.proxy_dropped.load(Ordering::Relaxed), 2);
     }
 
     #[test]

@@ -19,6 +19,8 @@ use conduit_runtime::proxy::service::{AppState, ConduitProxy};
 use conduit_runtime::upload::UploadService;
 #[cfg(feature = "udp")]
 use conduit_udp::proxy::{PortBinding, PortSpec, UdpProxyService};
+#[cfg(feature = "udp")]
+use conduit_udp::proxy_protocol::ProxyPolicy;
 
 #[cfg(feature = "acme")]
 use super::acme_certs::{obtain_acme_certs, plan_acme_renewals};
@@ -420,11 +422,22 @@ fn register_udp_proxy_services(
                 claim = claim
             );
         }
+        // The header policy is read from the site itself (not found by the port, as the HTTP and TLS
+        // listeners do), so a range of ports shares one policy with no port-0 problem.
+        let proxy_policy = site.proxy_protocol.as_ref().map(|pp| ProxyPolicy {
+            trusted_sources: pp.trusted_sources.clone(),
+            max_header_bytes: pp.header_cap(),
+        });
         for port in claim.ports() {
             let socket = std::net::UdpSocket::bind(("0.0.0.0", port)).map_err(|e| {
                 anyhow::anyhow!("failed to bind UDP port {port} for a udp site: {e}")
             })?;
-            let spec = Arc::new(PortSpec::new(site_index, port, udp_cfg));
+            let spec = Arc::new(PortSpec::new(
+                site_index,
+                port,
+                udp_cfg,
+                proxy_policy.clone(),
+            ));
             bindings.push(PortBinding {
                 std_socket: socket,
                 spec,

@@ -33,6 +33,8 @@ pub mod warnings;
 #[cfg(feature = "udp")]
 pub mod proxy;
 #[cfg(feature = "udp")]
+pub mod proxy_protocol;
+#[cfg(feature = "udp")]
 pub mod ratelimit;
 #[cfg(feature = "udp")]
 pub mod session;
