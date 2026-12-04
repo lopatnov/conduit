@@ -41,6 +41,8 @@ pub mod proxy_protocol;
 #[cfg(feature = "udp")]
 pub mod ratelimit;
 #[cfg(feature = "udp")]
+pub mod relay;
+#[cfg(feature = "udp")]
 pub mod session;
 #[cfg(feature = "udp")]
 pub mod throttle;

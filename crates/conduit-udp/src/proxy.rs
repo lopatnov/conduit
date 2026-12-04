@@ -31,15 +31,16 @@
 //! ```
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::config::UdpConfig;
 use crate::proxy_protocol::{parse_datagram, Header, ProxyPolicy};
 use crate::ratelimit::IpRateLimiter;
+use crate::relay::{relay, Downlink};
 use crate::session::{Limits, SessionTable};
-use crate::target::Target;
+use crate::target::TargetSet;
 use async_trait::async_trait;
 use pingora_core::server::ShutdownWatch;
 use pingora_core::services::background::BackgroundService;
@@ -49,164 +50,8 @@ use tokio::net::UdpSocket;
 /// jumbogram) does not fit and is counted as oversized.
 pub const MAX_DATAGRAM: usize = 65535;
 
-/// How long a target that failed is passed over while another one is available (the TCP proxy's `DOWN_FOR`,
-/// issue #725): a dead target must not cost a failed send per session.
-const DOWN_FOR: Duration = Duration::from_secs(5);
-
 /// How often the per-IP rate-limit buckets are swept for clients that went away.
 const RATE_LIMIT_SWEEP: Duration = Duration::from_secs(60);
-
-/// Upstream datagrams a relay task drains per wake before it looks at the other directions again, so one
-/// fast upstream cannot starve the rest of the site.
-const DRAIN_PER_WAKE: usize = 16;
-
-// ── Targets ────────────────────────────────────────────────────────────────
-
-/// One upstream target: parsed once, when the proxy is built (a datagram must not re-read the form).
-struct TargetSpec {
-    /// The target as written, which the log lines name.
-    raw: String,
-    kind: TargetKind,
-}
-
-enum TargetKind {
-    /// `host:port` — send to the text as it is written. An unparsable text is kept verbatim too: a validated
-    /// config never holds one (`validate_udp` refuses what would not work), and refusing to send at all would
-    /// turn a typo noticed in the logs into a site that serves nothing.
-    Verbatim,
-    /// A bare host on a port-range site, normalized by [`Target::parse`] (an IPv6 address comes bracketed, so
-    /// that joining the port keeps a valid address): send to `{host}:{the port the client sent to}`.
-    BareHost(String),
-}
-
-/// The targets of one site, with the pin and the re-home pickers.
-struct TargetSet {
-    targets: Vec<TargetSpec>,
-    random: bool,
-    /// The round-robin counter: one global sequence for the site, like the TCP proxy's.
-    rr: AtomicUsize,
-    /// The seed of the random pick (an xorshift, so no dependency is pulled in for one `random` arm).
-    rng: AtomicU64,
-    /// Milliseconds after `started` until which a target is passed over (`DOWN_FOR` after a failure).
-    down_until_ms: Vec<AtomicU64>,
-    started: std::time::Instant,
-}
-
-impl TargetSet {
-    fn new(cfg: &UdpConfig) -> Self {
-        let targets: Vec<TargetSpec> = cfg
-            .targets
-            .iter()
-            .map(|raw| TargetSpec {
-                kind: match Target::parse(raw) {
-                    Some(Target::SamePort(host)) => TargetKind::BareHost(host.to_string()),
-                    _ => TargetKind::Verbatim,
-                },
-                raw: raw.clone(),
-            })
-            .collect();
-        let random = cfg
-            .strategy
-            .as_deref()
-            .map(|s| s.eq_ignore_ascii_case("random"))
-            .unwrap_or(false);
-        let seed = cfg.targets.len() as u64
-            ^ std::process::id() as u64
-            ^ u64::from(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.subsec_nanos())
-                    .unwrap_or(0),
-            );
-        Self {
-            down_until_ms: targets.iter().map(|_| AtomicU64::new(0)).collect(),
-            targets,
-            random,
-            rr: AtomicUsize::new(0),
-            rng: AtomicU64::new(seed | 1),
-            started: std::time::Instant::now(),
-        }
-    }
-
-    fn len(&self) -> usize {
-        self.targets.len()
-    }
-
-    fn now_ms(&self) -> u64 {
-        self.started.elapsed().as_millis() as u64
-    }
-
-    /// Mark a target down for [`DOWN_FOR`]: new picks pass it over while another one is up.
-    fn mark_down(&self, idx: usize) {
-        self.down_until_ms[idx].store(
-            self.now_ms() + DOWN_FOR.as_millis() as u64,
-            Ordering::Relaxed,
-        );
-    }
-
-    fn is_down(&self, idx: usize, now_ms: u64) -> bool {
-        self.down_until_ms[idx].load(Ordering::Relaxed) > now_ms
-    }
-
-    fn next_random(&self) -> usize {
-        // xorshift64star: one multiply, no dependency.
-        let mut x = self.rng.load(Ordering::Relaxed);
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.rng.store(x, Ordering::Relaxed);
-        (x.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize
-    }
-
-    /// The address to send to for a datagram that arrived on `client_port` (always known: the listening
-    /// socket's port). `None` only for a target that resolves to nothing, which a validated config never holds.
-    fn address_of(&self, idx: usize, client_port: Option<u16>) -> Option<String> {
-        match &self.targets[idx].kind {
-            TargetKind::Verbatim => Some(self.targets[idx].raw.clone()),
-            TargetKind::BareHost(host) => client_port.map(|port| format!("{host}:{port}")),
-        }
-    }
-
-    /// Pin a new session: a target that is up when possible, chosen round-robin or at random.
-    fn pick(&self, client_port: Option<u16>) -> Option<(usize, String)> {
-        if self.targets.is_empty() {
-            return None;
-        }
-        let now = self.now_ms();
-        let up: Vec<usize> = (0..self.len()).filter(|i| !self.is_down(*i, now)).collect();
-        // All down (a total outage): pick among them anyway, or the site would never recover on its own.
-        let pool = if up.is_empty() {
-            (0..self.len()).collect::<Vec<_>>()
-        } else {
-            up
-        };
-        let idx = if self.random {
-            self.next_random() % pool.len()
-        } else {
-            self.rr.fetch_add(1, Ordering::Relaxed) % pool.len()
-        };
-        let idx = pool[idx];
-        self.address_of(idx, client_port).map(|addr| (idx, addr))
-    }
-
-    /// The next target a retry may use: not tried for this datagram yet, and up when one is. Each target is
-    /// tried at most once per datagram — the bound that keeps a retry from becoming a storm.
-    fn pick_untried(&self, tried: &[bool], client_port: Option<u16>) -> Option<(usize, String)> {
-        let now = self.now_ms();
-        let mut any_untried = None;
-        for (i, was_tried) in tried.iter().enumerate() {
-            if *was_tried {
-                continue;
-            }
-            if !self.is_down(i, now) {
-                return self.address_of(i, client_port).map(|addr| (i, addr));
-            }
-            any_untried = any_untried.or(Some(i));
-        }
-        // Every untried target is marked down (a total outage): try them anyway, once each.
-        any_untried.and_then(|i| self.address_of(i, client_port).map(|addr| (i, addr)))
-    }
-}
 
 // ── Counters ───────────────────────────────────────────────────────────────
 
@@ -281,11 +126,11 @@ pub struct PortSpec {
     pub port: u16,
     /// The site's index, for the log lines.
     pub site: usize,
-    targets: TargetSet,
+    pub(crate) targets: TargetSet,
     /// The idle timeout, resolved (`None` = never retire a quiet session).
-    idle: Option<Duration>,
+    pub(crate) idle: Option<Duration>,
     /// Upstream datagrams expected per client datagram; `0` = never end a session early.
-    responses_per_packet: u32,
+    pub(crate) responses_per_packet: u32,
     rate_limit: Option<Arc<IpRateLimiter>>,
     /// The PROXY protocol policy of the site (`None` = plain datagrams).
     proxy_policy: Option<ProxyPolicy>,
@@ -530,40 +375,6 @@ async fn listen_loop(listen: Arc<UdpSocket>, spec: Arc<PortSpec>, mut shutdown: 
     }
 }
 
-/// How a session's relay task reaches its client: straight back over the listening socket, or sealed
-/// by the port's DTLS engine first. Pinned when the session's first datagram is delivered — a DTLS
-/// client keeps its wire address (its 5-tuple is its DTLS session), so the pin holds for the session.
-#[derive(Clone)]
-enum Downlink {
-    Plain,
-    Crypto {
-        wire: SocketAddr,
-        crypto: Arc<dyn crate::crypto::PortCrypto>,
-    },
-}
-
-/// Send one upstream datagram to `client`: plain, or sealed by the port's DTLS engine (one record per
-/// datagram) to the DTLS session's wire address. Nothing goes out for a peer whose engine is gone (it
-/// was swept or never finished its handshake) — the datagram is dropped, at-most-once, and the peer
-/// renegotiates on its next one.
-async fn send_downlink(
-    listen: &UdpSocket,
-    downlink: &Downlink,
-    client: SocketAddr,
-    payload: &[u8],
-) {
-    match downlink {
-        Downlink::Plain => {
-            let _ = listen.send_to(payload, client).await;
-        }
-        Downlink::Crypto { wire, crypto } => {
-            for datagram in crypto.encrypt(*wire, payload) {
-                let _ = listen.send_to(&datagram, *wire).await;
-            }
-        }
-    }
-}
-
 /// Hand one client datagram to its session: to the live session's queue, or to a new one (if the caps admit
 /// it). A datagram that cannot be handed off is dropped — delivery is at-most-once.
 async fn deliver(
@@ -665,289 +476,6 @@ async fn deliver(
     }
 }
 
-// ── The relay task (one per session) ───────────────────────────────────────
-
-/// An ephemeral local socket connected to `addr` (resolved first, so the local bind matches the target's
-/// family): the source port the upstream sees, and the filter that makes only this target's datagrams
-/// readable — and surfaces its ICMP as an error, which is what drives the re-home.
-async fn connect_upstream(addr: &str) -> std::io::Result<UdpSocket> {
-    let target = tokio::net::lookup_host(addr).await?.next().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("the target \"{addr}\" resolves to no address"),
-        )
-    })?;
-    let bind = if target.is_ipv4() {
-        "0.0.0.0:0"
-    } else {
-        "[::]:0"
-    };
-    let socket = UdpSocket::bind(bind).await?;
-    socket.connect(target).await?;
-    Ok(socket)
-}
-
-/// The session's own task: owns the connected upstream socket, sends the queued client datagrams to it and
-/// relays every upstream datagram back to the client from the listening socket. Ends — and frees its slot —
-/// when the session goes quiet past `idleTimeoutSecs`, its `responsesPerPacket` account settles, or the site
-/// shuts down.
-#[allow(clippy::too_many_arguments)]
-async fn relay(
-    listen: Arc<UdpSocket>,
-    spec: Arc<PortSpec>,
-    client: SocketAddr,
-    downlink: Downlink,
-    mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
-    _permit: crate::session::Permit,
-    state: Arc<crate::session::SessionState>,
-    mut target_idx: usize,
-    target_addr: String,
-    mut shutdown: ShutdownWatch,
-) {
-    let mut upstream = match connect_upstream(&target_addr).await {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!(
-                port = spec.port,
-                client = %client,
-                target = %target_addr,
-                error = %e,
-                "UDP proxy: the pinned target does not resolve or connect — the session is dropped"
-            );
-            spec.targets.mark_down(target_idx);
-            spec.sessions.remove(client);
-            return;
-        }
-    };
-    let mut outstanding: u64 = 0;
-    let mut buf = vec![0u8; MAX_DATAGRAM];
-    let epoch = spec.sessions.epoch();
-    loop {
-        // The quiet deadline: how long this session may still sit still before it is retired. Recomputed on
-        // every loop turn, so any datagram in either direction resets it.
-        let quiet = match spec.idle {
-            Some(idle) => {
-                let quiet_ms = state.quiet_ms(epoch);
-                let idle_ms = idle.as_millis() as u64;
-                if quiet_ms >= idle_ms {
-                    spec.sessions.remove(client);
-                    return;
-                }
-                Some(idle_ms - quiet_ms)
-            }
-            None => None,
-        };
-        tokio::select! {
-            _ = shutdown.changed() => {
-                spec.sessions.remove(client);
-                return;
-            }
-            _ = sleep_quiet(quiet) => continue, // recompute: a datagram may have landed in between
-            item = rx.recv() => match item {
-                Some(datagram) => {
-                    state.touch(epoch);
-                    forward(&spec, &mut upstream, &state, client, &datagram, &mut outstanding, &mut target_idx).await;
-                }
-                None => {
-                    // The queue is gone (the table entry was removed): nothing left to relay.
-                    spec.sessions.remove(client);
-                    return;
-                }
-            },
-            r = upstream.readable() => match r {
-                Ok(()) => {
-                    let mut drained = 0;
-                    loop {
-                        match upstream.try_recv(&mut buf) {
-                            Ok(n) => {
-                                state.touch(epoch);
-                                if spec.responses_per_packet > 0 {
-                                    if outstanding > 0 {
-                                        outstanding -= 1;
-                                        send_downlink(&listen, &downlink, client, &buf[..n]).await;
-                                        spec.counters.relayed_to_client.fetch_add(1, Ordering::Relaxed);
-                                        if outstanding == 0 {
-                                            // The expected answers are in: end the session early (nginx
-                                            // `proxy_responses`), so the upstream socket is not held for
-                                            // the idle timeout after a finished exchange.
-                                            spec.sessions.remove(client);
-                                            return;
-                                        }
-                                    }
-                                    // An upstream datagram nobody asked for is dropped: with
-                                    // `responsesPerPacket` the operator vouched for one answer per packet.
-                                } else {
-                                    send_downlink(&listen, &downlink, client, &buf[..n]).await;
-                                    spec.counters.relayed_to_client.fetch_add(1, Ordering::Relaxed);
-                                }
-                                drained += 1;
-                                if drained >= DRAIN_PER_WAKE {
-                                    break;
-                                }
-                            }
-                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                            Err(e) if is_unreachable(&e) => {
-                                spec.counters.upstream_errors.fetch_add(1, Ordering::Relaxed);
-                                rehome(&spec, &mut upstream, client, &mut target_idx).await;
-                                break;
-                            }
-                            Err(e) => {
-                                spec.counters.upstream_errors.fetch_add(1, Ordering::Relaxed);
-                                tracing::warn!(port = spec.port, client = %client, error = %e, "UDP proxy: upstream receive failed");
-                                break;
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    spec.counters.upstream_errors.fetch_add(1, Ordering::Relaxed);
-                    tracing::warn!(port = spec.port, client = %client, error = %e, "UDP proxy: upstream readiness failed");
-                }
-            },
-        }
-    }
-}
-
-/// The never-ending quiet branch, for a site without an idle timeout.
-async fn sleep_quiet(quiet_ms: Option<u64>) {
-    match quiet_ms {
-        Some(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
-        None => std::future::pending::<()>().await,
-    }
-}
-
-/// Send one client datagram to the pinned target; on a failed send, re-home and retry the datagram on the
-/// remaining targets, each once. When every target fails, the datagram is dropped (at-most-once) and the
-/// session keeps its last socket: the next datagram pins nothing new — the pin outlives an outage, and a
-/// later transport error re-homes it.
-async fn forward(
-    spec: &Arc<PortSpec>,
-    upstream: &mut UdpSocket,
-    _state: &crate::session::SessionState,
-    client: SocketAddr,
-    datagram: &[u8],
-    outstanding: &mut u64,
-    target_idx: &mut usize,
-) {
-    let client_port = Some(spec.port);
-    let mut tried = vec![false; spec.targets.len()];
-    tried[*target_idx] = true;
-    if upstream.send(datagram).await.is_ok() {
-        count_forwarded(spec, outstanding);
-        return;
-    }
-    spec.counters
-        .upstream_errors
-        .fetch_add(1, Ordering::Relaxed);
-    spec.targets.mark_down(*target_idx);
-    tracing::warn!(
-        port = spec.port,
-        client = %client,
-        target = %spec.targets.targets[*target_idx].raw,
-        "UDP proxy: the pinned target refused the datagram — trying the remaining targets"
-    );
-    while let Some((next, addr)) = spec.targets.pick_untried(&tried, client_port) {
-        tried[next] = true;
-        let Ok(socket) = connect_upstream(&addr).await else {
-            spec.counters
-                .upstream_errors
-                .fetch_add(1, Ordering::Relaxed);
-            spec.targets.mark_down(next);
-            continue;
-        };
-        match socket.send(datagram).await {
-            Ok(_) => {
-                *upstream = socket;
-                *target_idx = next;
-                spec.counters.rehomes.fetch_add(1, Ordering::Relaxed);
-                tracing::info!(
-                    port = spec.port,
-                    client = %client,
-                    from = %spec.targets.targets[*target_idx].raw,
-                    to = %spec.targets.targets[next].raw,
-                    "UDP proxy: session re-homed"
-                );
-                count_forwarded(spec, outstanding);
-                return;
-            }
-            Err(e) => {
-                spec.counters
-                    .upstream_errors
-                    .fetch_add(1, Ordering::Relaxed);
-                spec.targets.mark_down(next);
-                tracing::warn!(port = spec.port, client = %client, target = %addr, error = %e, "UDP proxy: send to the next target failed");
-            }
-        }
-    }
-    tracing::warn!(
-        port = spec.port,
-        client = %client,
-        "UDP proxy: every target refused the datagram — dropped (at-most-once)"
-    );
-}
-
-/// Count a forwarded datagram and grow its `responsesPerPacket` account.
-fn count_forwarded(spec: &Arc<PortSpec>, outstanding: &mut u64) {
-    spec.counters
-        .relayed_to_upstream
-        .fetch_add(1, Ordering::Relaxed);
-    if spec.responses_per_packet > 0 {
-        *outstanding = outstanding.saturating_add(u64::from(spec.responses_per_packet));
-    }
-}
-
-/// Re-home after an upstream transport error surfaced on receive (the ICMP of a datagram already sent, which
-/// cannot be attributed and is not re-sent): try the other targets once each, and keep the old socket when
-/// none takes over — the session stays, the next datagram goes to the old target, and a later error re-homes.
-async fn rehome(
-    spec: &Arc<PortSpec>,
-    upstream: &mut UdpSocket,
-    client: SocketAddr,
-    target_idx: &mut usize,
-) {
-    let mut tried = vec![false; spec.targets.len()];
-    tried[*target_idx] = true;
-    let old = spec.targets.targets[*target_idx].raw.clone();
-    while let Some((next, addr)) = spec.targets.pick_untried(&tried, Some(spec.port)) {
-        tried[next] = true;
-        if let Ok(socket) = connect_upstream(&addr).await {
-            *upstream = socket;
-            *target_idx = next;
-            spec.counters.rehomes.fetch_add(1, Ordering::Relaxed);
-            tracing::info!(
-                port = spec.port,
-                client = %client,
-                from = %old,
-                to = %addr,
-                "UDP proxy: session re-homed after an upstream error"
-            );
-            return;
-        }
-        spec.counters
-            .upstream_errors
-            .fetch_add(1, Ordering::Relaxed);
-        spec.targets.mark_down(next);
-    }
-    tracing::warn!(
-        port = spec.port,
-        client = %client,
-        target = %old,
-        "UDP proxy: no target took over after an upstream error — the session keeps its socket"
-    );
-}
-
-/// `true` for the transport errors an upstream's ICMP produces: the target refused (port closed), reset the
-/// path, or is not reachable at all. Any of them says the pinned target is bad, not that the site is.
-fn is_unreachable(e: &std::io::Error) -> bool {
-    matches!(
-        e.kind(),
-        std::io::ErrorKind::ConnectionRefused
-            | std::io::ErrorKind::ConnectionReset
-            | std::io::ErrorKind::HostUnreachable
-            | std::io::ErrorKind::NetworkUnreachable
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -957,76 +485,6 @@ mod tests {
             targets: targets.iter().map(|t| (*t).to_owned()).collect(),
             ..UdpConfig::default()
         }
-    }
-
-    #[test]
-    fn round_robin_walks_the_targets_in_order() {
-        let set = TargetSet::new(&cfg(&["a:53", "b:53", "c:53"]));
-        let picks: Vec<_> = (0..6).map(|_| set.pick(Some(53)).unwrap().0).collect();
-        assert_eq!(picks, vec![0, 1, 2, 0, 1, 2]);
-    }
-
-    #[test]
-    fn random_picks_stay_within_the_targets() {
-        let set = TargetSet::new(&UdpConfig {
-            targets: cfg(&["a:53", "b:53"]).targets,
-            strategy: Some("random".to_owned()),
-            ..UdpConfig::default()
-        });
-        for _ in 0..100 {
-            assert!(set.pick(Some(53)).is_some());
-        }
-    }
-
-    #[test]
-    fn a_down_target_is_passed_over_while_another_is_up() {
-        let set = TargetSet::new(&cfg(&["a:53", "b:53"]));
-        set.mark_down(0);
-        for _ in 0..5 {
-            assert_eq!(set.pick(Some(53)).unwrap().0, 1, "the up target is picked");
-        }
-    }
-
-    #[test]
-    fn a_total_outage_still_picks_so_the_site_can_recover() {
-        let set = TargetSet::new(&cfg(&["a:53"]));
-        set.mark_down(0);
-        assert!(set.pick(Some(53)).is_some(), "no up target: pick anyway");
-    }
-
-    #[test]
-    fn a_retry_never_revisits_a_target() {
-        let set = TargetSet::new(&cfg(&["a:53", "b:53", "c:53"]));
-        let mut tried = vec![false; 3];
-        tried[1] = true;
-        let (first, _) = set.pick_untried(&tried, Some(53)).unwrap();
-        assert_ne!(first, 1);
-        tried[first] = true;
-        let (second, _) = set.pick_untried(&tried, Some(53)).unwrap();
-        assert_ne!(second, 1);
-        assert_ne!(second, first);
-        tried[second] = true;
-        assert!(
-            set.pick_untried(&tried, Some(53)).is_none(),
-            "all tried: the retry stops"
-        );
-    }
-
-    #[test]
-    fn a_retry_takes_a_down_target_only_when_no_up_one_is_left() {
-        let set = TargetSet::new(&cfg(&["a:53", "b:53"]));
-        set.mark_down(1);
-        let mut tried = vec![false; 2];
-        tried[0] = true;
-        let (next, _) = set.pick_untried(&tried, Some(53)).unwrap();
-        assert_eq!(next, 1, "the only untried one, even though it is down");
-    }
-
-    #[test]
-    fn a_bare_host_target_takes_the_port_the_client_sent_to() {
-        let set = TargetSet::new(&cfg(&["dns"]));
-        let (_, addr) = set.pick(Some(5353)).unwrap();
-        assert_eq!(addr, "dns:5353");
     }
 
     #[test]
@@ -1092,21 +550,5 @@ mod tests {
             "a trusted source still has to carry the header"
         );
         assert_eq!(spec.counters.proxy_dropped.load(Ordering::Relaxed), 2);
-    }
-
-    #[test]
-    fn a_transport_refusal_is_recognized_as_unreachable() {
-        assert!(is_unreachable(&std::io::Error::from(
-            std::io::ErrorKind::ConnectionRefused
-        )));
-        assert!(is_unreachable(&std::io::Error::from(
-            std::io::ErrorKind::HostUnreachable
-        )));
-        assert!(!is_unreachable(&std::io::Error::from(
-            std::io::ErrorKind::WouldBlock
-        )));
-        assert!(!is_unreachable(&std::io::Error::from(
-            std::io::ErrorKind::PermissionDenied
-        )));
     }
 }
