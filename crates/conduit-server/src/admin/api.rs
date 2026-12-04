@@ -353,14 +353,18 @@ async fn reload_handler(State(state): State<Arc<AppState>>) -> AdminResult<Json<
 
 /// `port -> (tls.cert, tls.key)` for every HTTP listener the config binds. The first site on a port
 /// with a complete manual cert/key pair decides its TLS material, even when a plain or ACME site
-/// comes earlier (as `classify_site_port` does); a port without one is `(None, None)`. TCP-proxy
-/// sites manage their own listeners.
+/// comes earlier (as `classify_site_port` does); a port without one is `(None, None)`. TCP-proxy and
+/// UDP sites manage their own sockets, and a change to one is reported through its `tcp`/`udp` block.
 fn bound_listeners(
     cfg: &crate::config::schema::AppConfig,
 ) -> std::collections::BTreeMap<u16, (Option<String>, Option<String>)> {
     let mut out: std::collections::BTreeMap<u16, (Option<String>, Option<String>)> =
         std::collections::BTreeMap::new();
-    for site in cfg.sites.iter().filter(|s| s.tcp.is_none()) {
+    for site in cfg
+        .sites
+        .iter()
+        .filter(|s| s.tcp.is_none() && s.udp.is_none())
+    {
         let port = site.port_or(if site.tls.is_some() { 443 } else { 80 });
         let entry = out.entry(port).or_default();
         if entry.0.is_none() {
@@ -757,6 +761,84 @@ mod tests {
         assert!(
             cold.iter().any(|f| f.starts_with("sites[port ")),
             "absorbing a vanished site's ports changes the services: {cold:?}"
+        );
+    }
+
+    #[test]
+    fn a_udp_site_change_is_cold() {
+        let site = |extra: &str| {
+            cfg(&format!(
+                r#"{{"sites":[{{"port":5353,"udp":{{"targets":["dns:53"]{extra}}}}},{{"port":8080}}]}}"#
+            ))
+        };
+        let plain = cfg(r#"{"sites":[{"port":8080}]}"#);
+        // identical: nothing
+        assert!(detect_cold_changes_in(&site(""), &site(""), None).is_empty());
+        let one = vec!["sites[port 5353].udp".to_string()];
+        // a field of the block changed (a cap, a timeout, a target), added, or removed
+        for (old, new) in [
+            (site(""), site(r#","maxConnectionsPerIp":20"#)),
+            (
+                site(r#","maxConnectionsPerIp":20"#),
+                site(r#","maxConnectionsPerIp":50"#),
+            ),
+            (site(""), site(r#","idleTimeoutSecs":60"#)),
+            (plain.clone(), site("")),
+            (site(""), plain),
+        ] {
+            assert_eq!(detect_cold_changes_in(&old, &new, None), one);
+        }
+    }
+
+    #[test]
+    fn merging_or_splitting_udp_sites_is_cold() {
+        // One datagram service is registered per site, with its own session table and limits: folding two
+        // sites into a range (or cutting a range into sites) with the very same block still moves a port
+        // into another service, so it is cold even though every port's `udp` block is identical before and
+        // after. Both ports are reported: 5353's service takes over 5354's sessions, and 5354 changes service.
+        let block = r#","udp":{"targets":["dns:53"],"maxConnectionsPerIp":20}"#;
+        let range = cfg(&format!(
+            r#"{{"sites":[{{"port":"5353-5354"{block}}},{{"port":8080}}]}}"#
+        ));
+        let split = cfg(&format!(
+            r#"{{"sites":[{{"port":5353{block}}},{{"port":5354{block}}},{{"port":8080}}]}}"#
+        ));
+        assert!(detect_cold_changes_in(&range, &range, None).is_empty());
+        assert!(detect_cold_changes_in(&split, &split, None).is_empty());
+        let both = vec![
+            "sites[port 5353].udp".to_string(),
+            "sites[port 5354].udp".to_string(),
+        ];
+        assert_eq!(detect_cold_changes_in(&split, &range, None), both);
+        assert_eq!(detect_cold_changes_in(&range, &split, None), both);
+    }
+
+    #[test]
+    fn a_udp_range_grown_or_shrunk_into_free_ports_is_cold_only_on_the_changed_ones() {
+        // Growing the range leftwards changes the group key of every kept port, but no port moves between
+        // services: only the added port is cold. Shrinking is symmetrical: only the removed port is cold.
+        let old = cfg(r#"{"sites":[{"port":"5353-5360","udp":{"targets":["dns:53"]}}]}"#);
+        let grown = cfg(r#"{"sites":[{"port":"5352-5360","udp":{"targets":["dns:53"]}}]}"#);
+        let shrunk = cfg(r#"{"sites":[{"port":"5353-5359","udp":{"targets":["dns:53"]}}]}"#);
+        let cold = detect_cold_changes_in(&old, &grown, None);
+        assert!(
+            cold.iter().any(|f| f.contains("sites[port 5352].udp")),
+            "the added port must be cold: {cold:?}"
+        );
+        assert!(
+            !cold.iter().any(|f| f.contains("sites[port 5353].udp")
+                || f.contains("sites[port 5356].udp")
+                || f.contains("sites[port 5360].udp")),
+            "the kept ports must not be reported: {cold:?}"
+        );
+        let cold = detect_cold_changes_in(&old, &shrunk, None);
+        assert!(
+            cold.iter().any(|f| f.contains("sites[port 5360].udp")),
+            "the removed port must be cold: {cold:?}"
+        );
+        assert!(
+            !cold.iter().any(|f| f.contains("sites[port 5353].udp")),
+            "the kept ports must not be reported: {cold:?}"
         );
     }
 
