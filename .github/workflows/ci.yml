@@ -1129,7 +1129,7 @@ jobs:
       # keeps that gating honest -- a test that needs a proxy but is not gated
       # fails here instead of only for someone who hand-picks these features.
       - name: Integration tests, static-server + auth/scripting features without proxy
-        run: cargo test -p lopatnov-conduit -p lopatnov-conduit-runtime --no-default-features --features static-server,jwt,consumers,forward-auth,rhai,fault-injection,upload,tcp,udp --tests
+        run: cargo test -p lopatnov-conduit -p lopatnov-conduit-runtime -p lopatnov-conduit-udp --no-default-features --features static-server,jwt,consumers,forward-auth,rhai,fault-injection,upload,tcp,udp --tests
 
       # The property #144 exists for: a build without `proxy` must not carry
       # proxy-only dependencies: the sticky-session stack (`hmac`, `sha2`), the
