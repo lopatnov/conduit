@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
+use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
 use tokio::sync::mpsc;
 
@@ -202,31 +203,48 @@ impl SessionTable {
         })
     }
 
-    /// Create a session for `client`, or say why the caps refuse it.
-    pub fn create(
+    /// The handle of a live session, or a new one for `client` — atomically, so two first datagrams of the
+    /// same client can never build two sessions (the map's `entry` decides once; a caller that lost the race
+    /// rides the winner). Returns the handle plus, when this call created the session, the parts its relay
+    /// task needs; or why the caps refuse a new session.
+    pub fn get_or_create(
         &self,
         client: std::net::SocketAddr,
         target: String,
-    ) -> Result<NewSession, Refusal> {
-        let permit = self.limits.admit(client.ip())?;
-        let state = Arc::new(SessionState {
-            last_activity_ms: AtomicU64::new(self.epoch.elapsed().as_millis() as u64),
-            target,
-        });
-        let (tx, rx) = mpsc::channel(QUEUE_CAPACITY);
-        self.map.insert(
-            client,
-            SessionHandle {
-                tx: tx.clone(),
-                state: Arc::clone(&state),
-            },
-        );
-        Ok(NewSession {
-            tx,
-            rx,
-            permit,
-            state,
-        })
+    ) -> Result<(SessionHandle, Option<NewSession>), Refusal> {
+        match self.map.entry(client) {
+            Entry::Occupied(e) => Ok((
+                SessionHandle {
+                    tx: e.get().tx.clone(),
+                    state: Arc::clone(&e.get().state),
+                },
+                None,
+            )),
+            Entry::Vacant(e) => {
+                let permit = self.limits.admit(client.ip())?;
+                let state = Arc::new(SessionState {
+                    last_activity_ms: AtomicU64::new(self.epoch.elapsed().as_millis() as u64),
+                    target,
+                });
+                let (tx, rx) = mpsc::channel(QUEUE_CAPACITY);
+                e.insert(SessionHandle {
+                    tx: tx.clone(),
+                    state: Arc::clone(&state),
+                });
+                Ok((
+                    SessionHandle {
+                        tx: tx.clone(),
+                        state: Arc::clone(&state),
+                    },
+                    Some(NewSession {
+                        tx,
+                        rx,
+                        permit,
+                        state,
+                    }),
+                ))
+            }
+        }
     }
 
     /// End the session of `client` (its relay task is the only caller).
@@ -258,7 +276,9 @@ mod tests {
     fn a_session_is_created_once_and_removed_once() {
         let table = SessionTable::new(Limits::new(None, None));
         let session = table
-            .create(addr("192.0.2.1:5000"), "dns:53".to_owned())
+            .get_or_create(addr("192.0.2.1:5000"), "dns:53".to_owned())
+            .unwrap()
+            .1
             .unwrap();
         assert_eq!(table.open(), 1);
         assert!(table.get(addr("192.0.2.1:5000")).is_some());
@@ -272,29 +292,86 @@ mod tests {
     fn a_second_client_is_its_own_session() {
         let table = SessionTable::new(Limits::new(None, None));
         let _first = table
-            .create(addr("192.0.2.1:5000"), "dns:53".to_owned())
+            .get_or_create(addr("192.0.2.1:5000"), "dns:53".to_owned())
+            .unwrap()
+            .1
             .unwrap();
         let _second = table
-            .create(addr("192.0.2.1:5001"), "dns:53".to_owned())
+            .get_or_create(addr("192.0.2.1:5001"), "dns:53".to_owned())
+            .unwrap()
+            .1
             .unwrap();
         assert_eq!(table.open(), 2, "one session per client port");
+    }
+
+    #[test]
+    fn a_second_admission_of_one_client_rides_the_first_session() {
+        let table = SessionTable::new(Limits::new(None, None));
+        let (first, created) = table
+            .get_or_create(addr("192.0.2.1:5000"), "dns:53".to_owned())
+            .unwrap();
+        assert!(created.is_some(), "the first admission creates the session");
+        let (second, second_created) = table
+            .get_or_create(addr("192.0.2.1:5000"), "dns:53".to_owned())
+            .unwrap();
+        assert!(
+            second_created.is_none(),
+            "the second admission rides the first instead of building a session"
+        );
+        assert!(
+            Arc::ptr_eq(&first.state, &second.state),
+            "both admissions hold the same session"
+        );
+        assert_eq!(table.open(), 1, "one map entry, not two");
+    }
+
+    #[test]
+    fn concurrent_first_admissions_of_one_client_build_one_session() {
+        // The race the single `entry()` decision exists for: many threads admitting the same client
+        // together must yield one map entry, and exactly one of them may spawn the relay task.
+        let table = Arc::new(SessionTable::new(Limits::new(None, None)));
+        let creations = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        table
+                            .get_or_create(addr("192.0.2.1:5000"), "dns:53".to_owned())
+                            .unwrap()
+                            .1
+                            .is_some()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            creations.iter().filter(|c| **c).count(),
+            1,
+            "exactly one admission may create the session: {creations:?}"
+        );
+        assert_eq!(table.open(), 1, "one map entry, not eight");
     }
 
     #[test]
     fn the_site_cap_refuses_the_session_over_it_and_frees_on_drop() {
         let table = SessionTable::new(Limits::new(Some(1), None));
         let session = table
-            .create(addr("192.0.2.1:5000"), "dns:53".to_owned())
+            .get_or_create(addr("192.0.2.1:5000"), "dns:53".to_owned())
+            .unwrap()
+            .1
             .unwrap();
         assert!(matches!(
-            table.create(addr("192.0.2.2:5000"), "dns:53".to_owned()),
+            table.get_or_create(addr("192.0.2.2:5000"), "dns:53".to_owned()),
             Err(Refusal::SiteFull)
         ));
         assert_eq!(table.limits().open(), 1, "a refused session holds no slot");
         drop(session);
         assert!(
             table
-                .create(addr("192.0.2.2:5000"), "dns:53".to_owned())
+                .get_or_create(addr("192.0.2.2:5000"), "dns:53".to_owned())
                 .is_ok(),
             "an ended session frees its slot"
         );
@@ -304,19 +381,21 @@ mod tests {
     fn the_per_client_cap_is_per_address_network_and_frees_on_drop() {
         let table = SessionTable::new(Limits::new(None, Some(1)));
         let session = table
-            .create(addr("192.0.2.1:5000"), "dns:53".to_owned())
+            .get_or_create(addr("192.0.2.1:5000"), "dns:53".to_owned())
+            .unwrap()
+            .1
             .unwrap();
         assert!(matches!(
-            table.create(addr("192.0.2.1:5001"), "dns:53".to_owned()),
+            table.get_or_create(addr("192.0.2.1:5001"), "dns:53".to_owned()),
             Err(Refusal::ClientFull)
         ));
         let _other = table
-            .create(addr("192.0.2.2:5000"), "dns:53".to_owned())
+            .get_or_create(addr("192.0.2.2:5000"), "dns:53".to_owned())
             .expect("another client is not affected");
         drop(session);
         assert!(
             table
-                .create(addr("192.0.2.1:5002"), "dns:53".to_owned())
+                .get_or_create(addr("192.0.2.1:5002"), "dns:53".to_owned())
                 .is_ok(),
             "an ended session frees its slot"
         );
@@ -338,7 +417,9 @@ mod tests {
     fn the_quiet_clock_reads_both_directions() {
         let table = SessionTable::new(Limits::new(None, None));
         let session = table
-            .create(addr("192.0.2.1:5000"), "dns:53".to_owned())
+            .get_or_create(addr("192.0.2.1:5000"), "dns:53".to_owned())
+            .unwrap()
+            .1
             .unwrap();
         let state = session.state;
         assert!(state.quiet_ms(table.epoch()) < 100);

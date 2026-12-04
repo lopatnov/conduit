@@ -611,35 +611,45 @@ async fn deliver(
         }
         return;
     }
-    // A new session: pin a target now, and let the relay task connect to it.
+    // A new session: pin a target now, and let the relay task connect to it. `get_or_create` decides
+    // once — a second first datagram of the same client (a retransmit racing the first, were the
+    // receive loop ever sharded) rides the session it finds instead of building a second one.
     let Some((target_idx, target_addr)) = spec.targets.pick(Some(spec.port)) else {
         tracing::warn!(port = spec.port, "UDP proxy: no target to pin a session to");
         return;
     };
     match spec
         .sessions
-        .create(client, spec.targets.targets[target_idx].raw.clone())
+        .get_or_create(client, spec.targets.targets[target_idx].raw.clone())
     {
-        Ok(session) => {
-            // The datagram that created the session is the first one it relays: into the queue the
-            // relay task drains, before the task is spawned. The queue is empty at birth, so this
-            // cannot fail for capacity — only if the site is shutting down (the task never reads).
-            if session.tx.try_send(payload.to_vec()).is_err() {
-                spec.counters.queue_dropped.fetch_add(1, Ordering::Relaxed);
+        Ok((handle, created)) => match created {
+            Some(session) => {
+                // The datagram that created the session is the first one it relays: into the queue the
+                // relay task drains, before the task is spawned. The queue is empty at birth, so this
+                // cannot fail for capacity — only if the site is shutting down (the task never reads).
+                if session.tx.try_send(payload.to_vec()).is_err() {
+                    spec.counters.queue_dropped.fetch_add(1, Ordering::Relaxed);
+                }
+                tokio::spawn(relay(
+                    Arc::clone(listen),
+                    Arc::clone(spec),
+                    client,
+                    downlink.clone(),
+                    session.rx,
+                    session.permit,
+                    session.state,
+                    target_idx,
+                    target_addr,
+                    shutdown.clone(),
+                ));
             }
-            tokio::spawn(relay(
-                Arc::clone(listen),
-                Arc::clone(spec),
-                client,
-                downlink.clone(),
-                session.rx,
-                session.permit,
-                session.state,
-                target_idx,
-                target_addr,
-                shutdown.clone(),
-            ));
-        }
+            None => {
+                handle.state.touch(spec.sessions.epoch());
+                if handle.tx.try_send(payload.to_vec()).is_err() {
+                    spec.counters.queue_dropped.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        },
         Err(refusal) => {
             spec.counters.cap_refused.fetch_add(1, Ordering::Relaxed);
             if let Some(n) = spec.sessions.limits().note_refusal() {
