@@ -53,7 +53,7 @@ pub const MAX_DATAGRAM: usize = 65535;
 /// How often the per-IP rate-limit buckets are swept for clients that went away.
 const RATE_LIMIT_SWEEP: Duration = Duration::from_secs(60);
 
-// ── Counters ───────────────────────────────────────────────────────────────
+// ── Counters ───────────────────────────────────────────────────────────
 
 /// What one port counted since it started (the log lines and the tests read these; a metrics surface is a
 /// follow-up — the HTTP counters live in `conduit-metrics`).
@@ -212,7 +212,7 @@ impl PortSpec {
     }
 }
 
-// ── The service ────────────────────────────────────────────────────────────
+// ── The service ────────────────────────────────────────────────────────
 
 /// One bound port and its spec. The socket is bound by the builder (synchronously, fail-fast) and turned
 /// into a tokio socket when the service starts, inside the runtime.
@@ -377,9 +377,10 @@ async fn listen_loop(listen: Arc<UdpSocket>, spec: Arc<PortSpec>, mut shutdown: 
                             }
                         }
                         None => {
-                            let (datagram, downlink) =
-                                (buf[..n].to_vec(), Downlink::Plain { wire: peer });
-                            if let Some((client, payload)) = spec.ingress(&datagram, peer) {
+                            // One copy per delivered datagram: the queue's item is built from the receive
+                            // buffer after ingress, so a datagram the policy drops is not even copied.
+                            let downlink = Downlink::Plain { wire: peer };
+                            if let Some((client, payload)) = spec.ingress(&buf[..n], peer) {
                                 deliver(&listen, &spec, client, payload, &downlink, &shutdown)
                                     .await;
                             }
@@ -527,10 +528,7 @@ mod tests {
 
     #[test]
     fn a_header_from_a_trusted_load_balancer_replaces_the_client_address() {
-        let policy = ProxyPolicy {
-            trusted_sources: vec!["10.0.0.0/8".to_owned()],
-            max_header_bytes: 4096,
-        };
+        let policy = ProxyPolicy::new(vec!["10.0.0.0/8".to_owned()], 4096);
         let spec = PortSpec::new(0, 53, &cfg(&["a:53"]), Some(policy), None);
         // The load balancer (10.0.0.5) sends a datagram that claims the client is 192.0.2.1:5000.
         let mut body = Vec::new();
@@ -553,10 +551,7 @@ mod tests {
 
     #[test]
     fn a_datagram_from_an_untrusted_source_or_without_a_header_is_dropped() {
-        let policy = ProxyPolicy {
-            trusted_sources: vec!["10.0.0.0/8".to_owned()],
-            max_header_bytes: 4096,
-        };
+        let policy = ProxyPolicy::new(vec!["10.0.0.0/8".to_owned()], 4096);
         let spec = PortSpec::new(0, 53, &cfg(&["a:53"]), Some(policy), None);
         let peer: SocketAddr = "192.0.2.1:40000".parse().unwrap();
         assert!(
