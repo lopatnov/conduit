@@ -49,11 +49,12 @@ pub(super) fn register_udp_proxy_services(
             );
         }
         // The header policy is read from the site itself (not found by the port, as the HTTP and TLS
-        // listeners do), so a range of ports shares one policy with no port-0 problem.
-        let proxy_policy = site.proxy_protocol.as_ref().map(|pp| ProxyPolicy {
-            trusted_sources: pp.trusted_sources.clone(),
-            max_header_bytes: pp.header_cap(),
-        });
+        // listeners do), so a range of ports shares one policy with no port-0 problem. The trusted
+        // sources are parsed into their matched form once, here.
+        let proxy_policy = site
+            .proxy_protocol
+            .as_ref()
+            .map(|pp| ProxyPolicy::new(pp.trusted_sources.clone(), pp.header_cap()));
         // The DTLS terminator is built here, synchronously, so a bad certificate or key pair fails
         // the start-up with a clear error, as a busy port does. Validation refuses a `dtls` block
         // without cert and key; the check here is the second guard, so the port cannot come up
