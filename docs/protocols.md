@@ -15,7 +15,7 @@ Conduit has two ways to carry a protocol, and the first question for any protoco
 | [GraphQL](#graphql) | HTTP | nothing special; subscriptions use WebSocket or SSE | covered by the WebSocket and SSE checks |
 | [WebDAV](#webdav) | HTTP | `limits.maxBodyBytes` for uploads; keep the upstream at the same path | `scripts/e2e/webdav.sh` |
 | [HLS / DASH](#hls-and-dash) | HTTP (`static:` or `proxy:`) | `staticOptions.maxAge` | by hand (see below) |
-| [WebRTC](#webrtc) | HTTP for signalling; media is UDP and cannot be proxied | — | signalling is WebSocket |
+| [WebRTC](#webrtc) | HTTP for signalling; media is UDP and peer-addressed, see [WebRTC](#webrtc) | — | signalling is WebSocket |
 | [RTMP](#rtmp) | TCP | one site on port 1935 | `scripts/e2e/protocols.sh` |
 | [MQTT](#mqtt) | TCP (or WebSocket) | one site on 1883 / 8883 | `scripts/e2e/protocols.sh` |
 | [PostgreSQL](#postgresql) | TCP | one site on 5432 | `scripts/e2e/protocols.sh` |
@@ -59,7 +59,7 @@ a site of their own. Do not list a primary and a replica together: Conduit does 
   at once, before any upstream is tried. Neither is set by default (the operating system's limit on open files still applies).
   A connection that has been quiet in **both** directions for `idleTimeoutSecs` is closed: 3600 (one hour) by default, `0` for
   never. A long-lived idle connection (an SSH session left open, a database pool) needs a larger value or `0`.
-- No UDP. One `sites` entry is one port, or on a TCP site a range of them (see [Port ranges](#port-ranges-on-a-tcp-site)).
+- No UDP **on a TCP site**. One `sites` entry is one port, or on a TCP site a range of them (see [Port ranges](#port-ranges-on-a-tcp-site)). UDP datagram forwarding is a separate site kind, the [`udp` site](configuration.md#udp-proxy) — but it relays datagrams, it is not a stream: see [What a TCP site does and does not do](#what-a-tcp-site-does-and-does-not-do) for when either is the wrong tool.
 - Several upstreams are load-balanced per **connection**, not per message, and a target that fails to connect is passed
   over for a few seconds (see [TCP Proxy](configuration.md#tcp-proxy)). A connection that is already relayed is never
   moved. For a database that means Conduit balances connections, not queries; it knows nothing of primary or replica roles.
@@ -305,7 +305,9 @@ separate prefixes if you want to cache one and not the other.
 ## WebRTC
 
 Only the **signalling** goes through Conduit: it is HTTP or WebSocket (see above). The **media** is UDP (ICE, DTLS, SRTP),
-and Conduit has no UDP proxy, so media must reach the peers or the SFU/TURN server directly (open its UDP port range) or
+and it is peer-addressed: every browser exchanges datagrams with every other browser and the SFU, not with one upstream
+address, so a [`udp` site](configuration.md#udp-proxy) (one pinned upstream per client) does not fit it. Media must reach
+the peers or the SFU/TURN server directly (open its UDP port range) or
 through a TURN server. A TURN server that listens on TCP can be reached through a [TCP site](#what-a-tcp-site-does-and-does-not-do),
 which Conduit relays like any TCP port (not tested).
 
@@ -416,9 +418,9 @@ If Conduit's own host needs SSH on port 22, put Conduit on another port (`ssh -p
 
 These are gaps rather than choices; each is a candidate feature:
 
-- UDP proxying (WebRTC media, QUIC, DNS, syslog).
 - An access filter (IP allow/deny) on TCP sites, and TLS **to** the upstream of a TCP site (TLS termination on the client side
-  works, see [TLS on a TCP site](#tls-on-a-tcp-site)).
+  works, see [TLS on a TCP site](#tls-on-a-tcp-site)). UDP proxying exists as a separate site kind ([`udp`](configuration.md#udp-proxy)),
+  but not DTLS **to** the upstream of a `udp` site (see [Not supported on a UDP site](configuration.md#udp-proxy)).
 - Writing the PROXY protocol to an HTTP upstream (receiving it works on plain HTTP, TLS and `tcp` sites, see
   [PROXY protocol](configuration.md#proxy-protocol)).
 - Active health probes that speak h2c or TLS (a TLS upstream is probed by connecting only), or a TCP-level probe for TCP sites.

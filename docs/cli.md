@@ -669,6 +669,8 @@ extra crates each feature compiles in. `conduit features -c FILE` prints what a 
 | `wasm`            | WASM plugin middleware (`type: "wasm"`)             | `wasmtime`              |
 | `ext-proc`        | External processor over gRPC (`type: "ext_proc"`)   | `tonic`, `prost`        |
 | `tcp`             | TCP passthrough proxy (`type: "tcp"` site)          | —                       |
+| `udp`             | UDP datagram proxy (`udp:` site config)             | —                       |
+| `udp-dtls`        | DTLS termination on a `udp` site (`udp.dtls:`); implies `udp`, not part of `full` | `openssl`, `openssl-sys` (C, vendored) |
 | `upload`          | File upload handler (`upload:` site config)         | `multer`                |
 | `redis`           | Redis-backed rate limiting & caching                | `redis`                 |
 | `cache`           | Response caching (`proxy.*.cache`); implies `proxy` | —                       |

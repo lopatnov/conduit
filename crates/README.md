@@ -726,3 +726,29 @@ the root `Cargo.toml` via `<field>.workspace = true`.
   URL-parsing body, returning `ProxyUpstream` directly instead of
   `UpstreamTarget` — the two payloads are already byte-identical, so the
   duplicate is trivial to keep in sync by inspection.
+
+- **`conduit-udp`** (issue [#757](https://github.com/lopatnov/conduit/issues/757), item 5)
+  — the UDP datagram proxy. Owns `UdpConfig`/`PerIpRateLimit`/`DtlsConfig`
+  (the `sites[].udp` config structs, `src/config.rs`, always compiled — same
+  config-always-on rationale as `TcpConfig`/`UploadConfig`), the crate's own
+  config validation (`validate.rs`) and feature-off warnings (`warnings.rs`)
+  per the #316 recipe, and, behind this crate's own `udp` feature, the real
+  relay: `proxy::UdpProxyService` (a Pingora `BackgroundService` — Pingora
+  0.9 has no UDP listener, so datagram sockets cannot ride a
+  `ListeningService`/`ServerApp`), the per-client session table (`session.rs`
+  — a client `IP:port` pinned to one upstream for its session's life),
+  round-robin/random target picking with at-most-once failover (`target.rs`),
+  the per-IP datagram token bucket (`ratelimit.rs`), the fair per-session
+  send throttle (`throttle.rs`), and the PROXY protocol **v2** header parser
+  for datagrams (`proxy_protocol.rs` — every datagram carries the header in
+  front of its payload; a v2 `LOCAL` command is a health check that passes
+  without a client). The `dtls` feature (implied by the root's `udp-dtls`)
+  adds DTLS termination (`crypto.rs` — the always-compiled
+  `PortCrypto`/`Decrypted` seam, `dtls.rs` — an OpenSSL-based terminator,
+  because rustls has no DTLS; vendored OpenSSL, retransmission left to the
+  client as the DTLS specification says). Like `conduit-tcp`/`conduit-upload`,
+  it implements Pingora's own trait directly and has no dependency on
+  `lopatnov-conduit-core` at all. The root crate's `udp` feature forwards
+  into `udp`; `udp-dtls` forwards into both `udp` and `dtls` and is
+  deliberately not part of `full` (it would pin a C toolchain requirement on
+  every full build).

@@ -11,7 +11,7 @@
 [Cloudflare Pingora](https://github.com/cloudflare/pingora).** You describe your sites, routes,
 authentication, limits and caching in one YAML or JSON file and run one executable. Conduit
 terminates TLS, balances and protects your upstreams, serves a single-page app next to its API,
-proxies raw TCP, lets you add your own logic with scripts and plugins, and picks up configuration
+proxies raw TCP and UDP datagrams, lets you add your own logic with scripts and plugins, and picks up configuration
 changes without dropping connections. It runs from a config file, from a Docker image, or on
 Kubernetes, where every `ConduitSite` resource becomes a site and changes apply on their own.
 
@@ -416,6 +416,21 @@ sites:
 Uploads are open to anyone who can reach the port unless the site also has an auth guard
 (`basicAuth`, `apiKey` or `jwtAuth`).
 **→ Details:** [TCP proxy](docs/configuration.md#tcp-proxy) · [Protocol guide](docs/protocols.md) · [Upload](docs/configuration.md#upload)
+
+### UDP datagram proxy *(needs `udp`)*
+
+```yaml
+sites:
+  - port: 53                            # datagrams in, datagrams out: no auth layer, restrict who can reach this port
+    udp:
+      targets: ["dns-primary:53", "dns-replica:53"]
+      maxConnectionsPerIp: 20           # a client IP:port is one session, pinned to one upstream
+      rateLimitPerIp: { limit: 100 }    # datagrams per client per second
+```
+
+Sessions keep a client's exchange (a DNS query, a QUIC or WireGuard handshake) on one upstream for
+its life; delivery is at-most-once. DTLS termination is available with `--features udp-dtls`.
+**→ Details:** [UDP proxy](docs/configuration.md#udp-proxy)
 
 **→ More scenarios:** [docs/recipes.md](docs/recipes.md) covers HTTPS, load balancing, failover,
 circuit breaker, caching, security hardening, observability and Kubernetes, and

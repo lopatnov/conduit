@@ -89,6 +89,8 @@ Admin API.
 | `wasm` | WebAssembly plugins (any language that compiles to WASM) run in a Wasmtime sandbox as middleware; a plugin that fails lets the request through (fail-open). Adds the Wasmtime runtime to the binary. | [`middleware[].type: "wasm"`](#wasm-middleware) | The entry is ignored: a plugin that was a gate **no longer runs**. |
 | `ext-proc` | Sends the request headers to an external processor over gRPC (Envoy's `ext_proc` protocol), which can change them or answer the request itself, and fails closed when the processor does not answer. Adds the gRPC client (`tonic`, `prost`) to the binary. | [`middleware[].type: "ext_proc"`](#external-processing-ext_proc) | A fail-closed entry (the default) is **refused at validation**: the binary will not start with it. A `failOpen: true` entry is ignored with a warning: requests are not sent to the processor. |
 | `tcp` | A raw TCP proxy site, for protocols that are not HTTP (databases, message brokers, anything else on a TCP port). | [`type: "tcp"` site](#tcp-proxy) | The site is ignored. |
+| `udp` | A UDP datagram proxy site: a client `IP:port` is pinned to one upstream for its session's life, datagrams are relayed at-most-once both ways. Optional per-IP datagram rate limiting, port ranges, DTLS termination. | [`udp` site](#udp-proxy) | The site is ignored. |
+| `udp-dtls` | DTLS termination on a `udp` site: clients handshake with the site's certificate, the decrypted datagrams are proxied in the clear. Rides on OpenSSL (rustls has no DTLS), so it is not part of `full`. Implies `udp`. | [`udp.dtls`](#udp-proxy) | A site with `udp.dtls` is refused at start-up: a DTLS port is never served in the clear. |
 | `upload` | An endpoint that accepts multipart file uploads and writes them to a directory. | [`upload`](#upload) | `upload` is ignored. |
 | `redis` | Keeps rate-limit counters and cached responses in Redis, so several Conduit instances share them. | `global.redis`, `rateLimit.store: redis`, `cache.store: redis` | A rate limit falls back to the in-memory store, **per instance**: with three instances each limit effectively triples. A route with a Redis cache store is not cached. |
 | `cache` | HTTP response cache for proxied responses (memory store). Implies `proxy`. | [`proxy.*.cache`](#proxy-cache) | Responses are not cached. |
@@ -112,7 +114,7 @@ A bundle is a name for several features. `✓` means the bundle includes the fea
 | `hotreload` | ✓ | | ✓ | ✓ |
 | `mimalloc` | ✓ | ✓ | ✓ | ✓ |
 | `jwt`, `consumers`, `forward-auth`, `cache`, `disk-cache`, `acme` | ✓ | ✓ | | ✓ |
-| `rhai`, `wasm`, `ext-proc`, `tcp`, `upload`, `redis`, `fault-injection`, `otlp`, `tokio-metrics`, `kubernetes` | | | | ✓ |
+| `rhai`, `wasm`, `ext-proc`, `tcp`, `upload`, `udp`, `redis`, `fault-injection`, `otlp`, `tokio-metrics`, `kubernetes` | | | | ✓ |
 
 - **`standard`**: the default set plus the authentication, cache and automatic-TLS stack most
   self-hosted reverse proxies and API gateways need. This is what the published "standard"
@@ -225,6 +227,8 @@ or build from source: `cargo build --release --features full`.
 
 - [Connection pool](#connection-pool)
 - [Multi-site (virtual hosting)](#multi-site)
+- [TCP proxy](#tcp-proxy)
+- [UDP proxy](#udp-proxy)
 - [PROXY protocol](#proxy-protocol)
 - [Upload](#upload)
 - [Admin API](#admin-api) — see also [admin.md](admin.md) for full reference
@@ -365,7 +369,7 @@ host: api.example.com # optional — virtual hosting
 
 | Field  | Type   | Default          | Description                                                    |
 | ------ | ------ | ---------------- | -------------------------------------------------------------- |
-| `port` | number | `80` / `443` ¹   | TCP port to listen on. On a `tcp` site, a range of them as a string (`"5000-5010"`), see [TCP Proxy](#tcp-proxy) |
+| `port` | number | `80` / `443` ¹   | TCP port to listen on. On a `tcp` or `udp` site, a range of them as a string (`"5000-5010"`), see [TCP Proxy](#tcp-proxy), [UDP proxy](#udp-proxy) |
 | `host` | string | —                | Virtual hostname. Omit to match all `Host` headers (catch-all) |
 
 > ¹ Default port is `443` when `tls` is configured, `80` otherwise.
@@ -3504,7 +3508,8 @@ hotReload:
 
 **Requires cold restart:** `port`, `tls.cert/key`, every field of `tls.acme` (and adding or removing it on a site),
 `workers`, `global.shutdownTimeoutSecs`, `global.admin.bind`, `global.redis.url` (the one Redis connection is made at
-start-up; a reload that changes it is refused), and adding, removing or changing a `tcp` site (the TCP services are
+start-up; a reload that changes it is refused), and adding, removing or changing a `tcp` or `udp` site (the TCP and UDP
+services are
 started once). (`tls.versions`/`tls.ciphers` are not listed here
 because they're rejected at validate-time — see [TLS field reference]
 (#tls-field-reference) — not merely cold-restart-only.)
@@ -4221,12 +4226,159 @@ sites:
 
 ---
 
+## UDP Proxy
+
+> **Requires** `cargo build --features udp`
+
+Forward UDP datagrams between the site's port and the targets: DNS, NTP, syslog, QUIC, WireGuard, game
+servers — any datagram protocol. A **session** is one client `IP:port`: its first datagram picks an
+upstream (by the strategy) and the whole session stays pinned to it, so a multi-datagram exchange (a
+QUIC or WireGuard handshake, a DNS query and its answer) always reaches the same upstream. Delivery is
+**at-most-once**: a datagram that cannot be sent is retried on the remaining targets once each and then
+dropped — there is no retransmission, so Conduit can never duplicate a datagram the upstream acts on
+twice.
+
+```yaml
+# conduit.yaml
+sites:
+  - port: 53
+    udp:
+      targets:
+        - "dns-primary:53"
+        - "dns-replica:53"
+      strategy: round-robin # or "random" (default: round-robin)
+      idleTimeoutSecs: 20 # drop a session quiet in both directions (default: 20; 0 = never)
+      maxConnections: 1000 # sessions open on this site at once (default: no limit)
+      maxConnectionsPerIp: 20 # sessions open from one client at once (default: no limit)
+      responsesPerPacket: 0 # never end a session early (default: 0)
+      rateLimitPerIp: # datagrams one client may send per window
+        limit: 100
+        windowSecs: 1
+        burst: 20
+```
+
+```json
+// conduit.json
+{
+  "sites": [
+    {
+      "port": 53,
+      "udp": {
+        "targets": ["dns-primary:53", "dns-replica:53"],
+        "strategy": "round-robin",
+        "idleTimeoutSecs": 20,
+        "maxConnections": 1000,
+        "maxConnectionsPerIp": 20,
+        "responsesPerPacket": 0,
+        "rateLimitPerIp": { "limit": 100, "windowSecs": 1, "burst": 20 }
+      }
+    }
+  ]
+}
+```
+
+| Field                 | Type          | Default       | Description                                                                                                                                       |
+| --------------------- | ------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `targets`             | string[]      | —             | Upstream addresses — **required**: plain `host:port`, no scheme (`dns:53`, `[::1]:53`). On a [port-range](#udp-proxy) site a bare host is allowed and is reached on the port the client sent to |
+| `strategy`            | string        | `round-robin` | `"round-robin"` or `"random"` (anything else is refused at validation)                                                                             |
+| `idleTimeoutSecs`     | number        | `20`          | Seconds a session may be quiet, in both directions, before it is dropped and its upstream socket closed. `0` = never                              |
+| `maxConnections`      | number        | no limit      | Most sessions open on the site at once, at least 1. A datagram from a session over it is dropped at once, before an upstream is chosen            |
+| `maxConnectionsPerIp` | number        | no limit      | Most sessions open at once from one client address, at least 1. IPv6 clients are counted per /64, an IPv4-mapped address as the IPv4 it carries    |
+| `responsesPerPacket`  | number        | `0`           | Upstream datagrams expected per client datagram: the session ends once that many have been relayed back (nginx `proxy_responses`). `0` = never end early |
+| `rateLimitPerIp`      | object        | none          | [Per-IP datagram rate limit](#udp-proxy): `{ limit, windowSecs, burst }` — see below                                                               |
+| `dtls`                | object        | none          | [DTLS termination](#udp-proxy): `{ cert, key }` (PEM paths), **requires** `--features udp-dtls`                                                    |
+
+> **Idle timeout of 20s, not an hour:** UDP has no close. The quiet timeout is the only thing that
+> retires a session an operator stopped using, and each session holds one upstream socket (one file
+> descriptor), so the default is set low — a DNS or NTP exchange is over in seconds. A protocol that
+> legitimately sits quiet for longer (a WireGuard tunnel between exchanges) needs a larger value or `0`.
+> The timeout counts datagrams in **both** directions: an answer resets it like a request does.
+
+> **`responsesPerPacket` defaults to `0`, not nginx's `1`:** an upstream that speaks first (a WireGuard
+> keepalive, a second DNS answer) would be dropped by an early end, and a UDP proxy that is safe for
+> bidirectional protocols must not assume one answer per packet. Set `1` (or more) for strict
+> request/response protocols to retire the upstream socket as soon as the answer arrived.
+
+> **`rateLimitPerIp`:** datagrams one client address may send per `windowSecs`, sustained — the same
+> token-bucket shape and names as the HTTP [`rateLimit`](#rate-limiting) block. The bucket starts with
+> `limit + burst` tokens and refills at `limit / windowSecs` per second, so a short spike of
+> `limit + burst` datagrams passes while the sustained rate stays capped. `burst` and `windowSecs`
+> default to no burst and 1 second. Without this block one client can spend the whole site's
+> `maxConnections` on junk sessions. (HTTP `ipFilter`, `rateLimit` and the other HTTP guards are
+> refused on a `udp` site — see below.)
+
+> **`udp` cannot be combined with `proxy`, `static`, or other HTTP features on the same site.** It
+> relays datagrams and runs no filter chain, so `ipFilter`, `rateLimit`, `basicAuth`, `apiKey`,
+> `jwtAuth`, `forwardAuth`, `consumers`, `limits` and `middleware` on a `udp` site are refused at
+> validation (they would be silently ignored, and an operator who adds `ipFilter` to a DNS port would
+> believe it is protected). Restrict who can reach the port with a firewall or network policy, and use
+> `rateLimitPerIp` for per-client datagram limiting. A site-level `tls` block is refused too: TLS over
+> UDP is DTLS, set the certificate on `udp.dtls` instead.
+
+> **DTLS termination** (`--features udp-dtls`): with `udp.dtls: { cert, key }` clients handshake DTLS
+> with the site's certificate and the decrypted datagrams are proxied to `targets` in the clear — the
+> same shape as the site-level `tls` block's `cert`/`key`, `cert` and `key` required together. The
+> feature rides on OpenSSL (rustls has no DTLS), so it is deliberately not part of `full`; a build
+> without it refuses a `udp.dtls` site at start-up rather than serve plaintext where DTLS was asked
+> for. DTLS handshakes are retransmitted by the client, as the specification says, not by Conduit.
+>
+> ```yaml
+> sites:
+>   - port: 853
+>     udp:
+>       targets: ["dns-upstream:53"]
+>       dtls: { cert: ./dot.crt, key: ./dot.key }
+> ```
+
+> **PROXY v2 behind a load balancer:** with a [`proxyProtocol`](#proxy-protocol) block the site accepts
+> a PROXY **v2** header at the start of each datagram — v1 is a stream protocol and cannot be used. The
+> header is required and believed only from `trustedSources`: a datagram from any other address, or
+> without a header, is dropped. The client address of the header drives `maxConnectionsPerIp` and
+> `rateLimitPerIp`, so the limits count clients, not the load balancer. `timeoutMs` does not apply (a
+> datagram is atomic, there is nothing to wait for), and a v2 `LOCAL` command (the load balancer's own
+> health check) passes with the socket's address as the client.
+>
+> ```yaml
+> sites:
+>   - port: 53
+>     proxyProtocol:
+>       trustedSources: ["10.0.0.0/8"]
+>     udp:
+>       targets: ["dns-upstream:53"]
+>       rateLimitPerIp: { limit: 100 }
+> ```
+
+> **Port ranges:** as on a `tcp` site, `port` may be a string range (`port: "5000-5010"`). Every port
+> of the range (at most 1024, never 0) is opened as its own listening socket and they all share one
+> proxy, so `maxConnections` and `maxConnectionsPerIp` count the whole site. A target may then be a
+> **bare host** (`"game.internal"`): it is reached on the port the client sent to, which suits a
+> backend that uses the same numbers. Overlapping ports are refused at validation. See
+> [Port ranges](protocols.md#port-ranges-on-a-tcp-site) for the bind-failure behavior and the cap.
+>
+> ```yaml
+> sites:
+>   - port: "30000-30010"
+>     udp: { targets: ["game.internal"] }
+> ```
+
+> **Hot reload:** the whole `udp` block is a cold change — the UDP services (sockets, session tables
+> and limits) are built once at start, like the TCP ones. Adding, removing or changing a `udp` site
+> needs a restart (see [Hot reload](#hot-reload)).
+
+> **Not supported on a UDP site:** TLS **to** the upstream (DTLS to the upstream would be a second
+> termination side; the upstream sees Conduit's address, there is no `sendProxyProtocol` for UDP yet),
+> and HTTP/1-style access control. See the [protocol guide](protocols.md#what-a-tcp-site-does-and-does-not-do)
+> for when a datagram proxy is the wrong tool (WebRTC media is peer-addressed, see [WebRTC](protocols.md#webrtc)).
+
+---
+
 ## PROXY protocol
 
 A load balancer in front of Conduit (HAProxy, an AWS Network Load Balancer, nginx with `proxy_protocol on`) hides the
 client behind its own address. The [PROXY protocol](https://www.haproxy.org/download/2.8/doc/proxy-protocol.txt) (versions
 1 and 2) is how it passes the client on: a header at the start of each connection. Conduit reads it on plain HTTP and TLS
 ports, and on `tcp` sites (`proxyProtocol`), and writes one to the upstream of a `tcp` site (`tcp.sendProxyProtocol`).
+On a [`udp`](#udp-proxy) site it is **v2 only** and every datagram carries the header in front of its payload.
 
 ```yaml
 sites:
@@ -4260,9 +4412,12 @@ What it does:
 
 - **The header is required and is believed only from `trustedSources`.** A connection from any other address, or from a
   trusted one that does not open with a valid header (or does not finish it within `timeoutMs`), is closed before a byte of it
-  is read as TLS, parsed as HTTP, or relayed. There is no "optional" mode: a port that takes both direct clients and a load
+  is read as TLS, parsed as HTTP, or relayed. On a `udp` site a datagram that is not from a trusted source, or carries no
+  header, is dropped (the same log throttle as a plaintext `tcp` site: one `warn` line per port every 10 seconds, with the
+  count). There is no "optional" mode: a port that takes both direct clients and a load
   balancer cannot tell a spoofed header from a real one. This also means that **the load balancer's own health checks must
-  send the header** (HAProxy: `check-send-proxy`) or be answered on another port.
+  send the header** (HAProxy: `check-send-proxy`) or be answered on another port — on a `udp` site a v2 `LOCAL` command is
+  accepted as exactly that and passes with the socket's address as the client.
 - **The client of the header is the client everywhere after it**: `ipFilter`, rate limits, `tcp.maxConnectionsPerIp`, the
   access log, `X-Forwarded-For` and the address `sendProxyProtocol` passes on. `trustProxy` is a different thing (it trusts
   an `X-Forwarded-For` header inside HTTP) and is not needed for this.

@@ -47,6 +47,7 @@ Cells marked with a feature badge require `cargo build --features <name>` (or th
 | Custom Rhai middleware                  | `rhai-middleware.yaml`                   | `--features rhai` |
 | External processor over gRPC (ext_proc) | `ext-proc.yaml`                          | `--features ext-proc` |
 | File upload                             | `file-upload.yaml`                       | `--features upload` |
+| UDP datagram proxy (DNS, NTP, QUIC…)    | `udp.yaml`                               | `--features udp`    |
 
 For each scenario with both YAML and JSON side by side, and explanations, see
 **[docs/recipes.md](../docs/recipes.md)**.
@@ -309,6 +310,19 @@ and a proxy fallback for all non-upload traffic.
 
 **Features:** `upload.path`, `upload.dir`, `upload.allowedMimeTypes`,
 `upload.maxFileSizeBytes`, `upload.maxTotalSizeBytes`
+
+---
+
+### [udp.yaml](udp.yaml) / [udp.json](udp.json)
+
+UDP datagram proxy: DNS forwarding with per-client rate limiting, plus a
+DNS-over-DTLS site. A client `IP:port` is one session, pinned to one upstream
+for its life; delivery is at-most-once.
+
+> **Requires** `--features udp` (`--features udp-dtls` for the `dtls` site)
+
+**Features:** `udp.targets`, `udp.strategy`, `udp.idleTimeoutSecs`,
+`udp.maxConnectionsPerIp`, `udp.rateLimitPerIp`, `udp.dtls`
 
 ---
 
