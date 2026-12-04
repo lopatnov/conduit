@@ -79,7 +79,15 @@ impl IpRateLimiter {
     /// Spend one token for a datagram from `ip`; say why not when it is not admitted.
     pub fn admit(&self, ip: IpAddr) -> Admit {
         let key = client_key(ip);
-        if !self.buckets.contains_key(&key) && self.buckets.len() >= MAX_BUCKETS {
+        let now = Instant::now();
+        // The hot path is one hash lookup: a client that has a bucket spends from it directly. Only the
+        // first datagram of a new client pays the table-full check and the insert — and `len()` never
+        // runs while an entry guard is held (the DashMap re-entrancy deadlock the DTLS engine cap was
+        // fixed for).
+        if let Some(mut bucket) = self.buckets.get_mut(&key) {
+            return self.spend(&mut bucket, now);
+        }
+        if self.buckets.len() >= MAX_BUCKETS {
             if let Some(n) = self.full_throttle.note() {
                 tracing::warn!(
                     buckets = MAX_BUCKETS,
@@ -91,9 +99,13 @@ impl IpRateLimiter {
         }
         let mut bucket = self.buckets.entry(key).or_insert(Bucket {
             tokens: self.capacity,
-            last_touched: Instant::now(),
+            last_touched: now,
         });
-        let now = Instant::now();
+        self.spend(&mut bucket, now)
+    }
+
+    /// Refill `bucket` for the time passed and take one token, saying whether there was one.
+    fn spend(&self, bucket: &mut Bucket, now: Instant) -> Admit {
         let elapsed = now.duration_since(bucket.last_touched).as_secs_f64();
         bucket.tokens = (bucket.tokens + elapsed * self.refill_per_sec).min(self.capacity);
         bucket.last_touched = now;
