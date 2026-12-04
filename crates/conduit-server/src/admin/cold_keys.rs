@@ -266,14 +266,32 @@ pub(crate) fn detect_cold_changes(
 }
 
 /// [`detect_cold_changes`] with the value of `CONDUIT_REDIS_URL` given: read once, so both configs see the same one.
+/// One cold check per site kind and shared block, each in its own function: every section compares two maps keyed
+/// the way the running service reads the config, and no section depends on another's result.
 pub(crate) fn detect_cold_changes_in(
     old: &crate::config::schema::AppConfig,
     new: &crate::config::schema::AppConfig,
     env_url: Option<&str>,
 ) -> Vec<String> {
     let mut cold = Vec::new();
+    cold_globals(old, new, env_url, &mut cold);
+    cold_listeners(old, new, &mut cold);
+    cold_client_auth(old, new, &mut cold);
+    cold_tcp_sites(old, new, &mut cold);
+    cold_udp_sites(old, new, &mut cold);
+    cold_tcp_tls(old, new, &mut cold);
+    cold_proxy_protocol(old, new, &mut cold);
+    cold_acme(old, new, &mut cold);
+    cold
+}
 
-    // global.workers / global.shutdownTimeoutSecs / global.admin.bind
+/// `global.workers` / `global.shutdownTimeoutSecs` / `global.admin.bind` and `global.redis.url`.
+fn cold_globals(
+    old: &crate::config::schema::AppConfig,
+    new: &crate::config::schema::AppConfig,
+    env_url: Option<&str>,
+    cold: &mut Vec<String>,
+) {
     let old_g = old.global.as_ref();
     let new_g = new.global.as_ref();
     if old_g.and_then(|g| g.workers) != new_g.and_then(|g| g.workers) {
@@ -299,7 +317,14 @@ pub(crate) fn detect_cold_changes_in(
     {
         cold.push("global.redis.url".to_string());
     }
+}
 
+/// The set of bound ports and each port's TLS cert/key.
+fn cold_listeners(
+    old: &crate::config::schema::AppConfig,
+    new: &crate::config::schema::AppConfig,
+    cold: &mut Vec<String>,
+) {
     // Listeners: the set of bound ports and each port's TLS cert/key. Sites are matched by listener,
     // not by position, so adding, removing or reordering sites on already-bound ports is hot (a
     // Kubernetes list is sorted by name, so a position-based check rejected every CRD add/delete).
@@ -323,7 +348,14 @@ pub(crate) fn detect_cold_changes_in(
             (None, None) => {}
         }
     }
+}
 
+/// `tls.clientAuth` of the HTTP listeners.
+fn cold_client_auth(
+    old: &crate::config::schema::AppConfig,
+    new: &crate::config::schema::AppConfig,
+    cold: &mut Vec<String>,
+) {
     // `tls.clientAuth` of an HTTP listener is loaded into it when it is built: a reload that adds, drops or changes the rule
     // would otherwise keep the old one (a client certificate still required, or still not) without a word.
     let old_ca = https_client_auth_by_port(old);
@@ -335,7 +367,14 @@ pub(crate) fn detect_cold_changes_in(
             }
         }
     }
+}
 
+/// The `tcp` block of every TCP site, with the service-group movement.
+fn cold_tcp_sites(
+    old: &crate::config::schema::AppConfig,
+    new: &crate::config::schema::AppConfig,
+    cold: &mut Vec<String>,
+) {
     // TCP sites: the services are registered once, at start, with their `tcp` block, so adding, removing or changing
     // one (its targets, limits or timeouts) would silently keep the old behaviour until a restart (issue #757). The
     // service group rides along: folding sites into a range (or the other way) with identical blocks keeps every
@@ -359,7 +398,14 @@ pub(crate) fn detect_cold_changes_in(
             cold.push(format!("sites[port {port}].tcp"));
         }
     }
+}
 
+/// The `udp` block of every UDP site.
+fn cold_udp_sites(
+    old: &crate::config::schema::AppConfig,
+    new: &crate::config::schema::AppConfig,
+    cold: &mut Vec<String>,
+) {
     // UDP sites: same reasoning as the TCP ones — the datagram services are registered once, at start, with
     // their `udp` block (its targets, limits, timeouts and `dtls` certificate), so adding, removing or
     // changing one would silently keep the old behaviour until a restart (issue #757).
@@ -380,7 +426,14 @@ pub(crate) fn detect_cold_changes_in(
             cold.push(format!("sites[port {port}].udp"));
         }
     }
+}
 
+/// The `tls` block of every TCP site.
+fn cold_tcp_tls(
+    old: &crate::config::schema::AppConfig,
+    new: &crate::config::schema::AppConfig,
+    cold: &mut Vec<String>,
+) {
     // `tls` of a TCP site: the certificate, the key and `clientAuth` are loaded when its listener is built (issue #757).
     let old_tt = tcp_tls_by_port(old);
     let new_tt = tcp_tls_by_port(new);
@@ -393,7 +446,14 @@ pub(crate) fn detect_cold_changes_in(
             cold.push(format!("sites[port {port}].tls"));
         }
     }
+}
 
+/// `proxyProtocol` of the listeners and of the passthrough services.
+fn cold_proxy_protocol(
+    old: &crate::config::schema::AppConfig,
+    new: &crate::config::schema::AppConfig,
+    cold: &mut Vec<String>,
+) {
     // `proxyProtocol`: the pre-handshake hook of HTTPS listeners, the pre-HTTP hook of plain listeners and the accept side
     // of tcp services are built at start, so a new list of trusted sources would keep the old one (and a removed block
     // would keep requiring the header) until a restart (issues #42 and #757).
@@ -412,7 +472,14 @@ pub(crate) fn detect_cold_changes_in(
             cold.push(format!("sites[{space} {port}].proxyProtocol"));
         }
     }
+}
 
+/// Every field of a site's `tls.acme`.
+fn cold_acme(
+    old: &crate::config::schema::AppConfig,
+    new: &crate::config::schema::AppConfig,
+    cold: &mut Vec<String>,
+) {
     // `tls.acme`: every field is read when the certificate is ordered at start-up and by the renewal loop, which
     // a reload does not restart (issue #555). A change here would silently keep the old account, directory,
     // storage directory or contact. Sites are matched by `host`, the name the certificate is ordered for.
@@ -441,8 +508,6 @@ pub(crate) fn detect_cold_changes_in(
             (None, None) => {}
         }
     }
-
-    cold
 }
 /// with a complete manual cert/key pair decides its TLS material, even when a plain or ACME site
 /// comes earlier (as `classify_site_port` does); a port without one is `(None, None)`. TCP-proxy and
