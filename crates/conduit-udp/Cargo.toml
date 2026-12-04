@@ -1,0 +1,40 @@
+[package]
+name        = "lopatnov-conduit-udp"
+version.workspace    = true
+edition.workspace    = true
+rust-version.workspace = true
+description = "UDP datagram proxy config + implementation for conduit's feature-driven workspace (issue #757)"
+license.workspace    = true
+repository.workspace = true
+
+[lib]
+name = "conduit_udp"
+path = "src/lib.rs"
+
+[dependencies]
+# `ValidationError` for this crate's config validation (`src/validate.rs`).
+lopatnov-conduit-config-core = { workspace = true }
+# `UdpConfig` itself is always compiled — see src/lib.rs doc comment.
+serde = { workspace = true }
+
+# Everything below is only needed by the real `UdpProxy` (`proxy`), gated
+# behind this crate's own `udp` feature. The root crate's `udp` feature
+# forwards into this one via `lopatnov-conduit-udp/udp`.
+async-trait  = { workspace = true, optional = true }
+pingora-core = { workspace = true, optional = true }
+tokio        = { workspace = true, optional = true }
+tracing      = { workspace = true, optional = true }
+# The per-IP session and rate-limit tables (issue #757).
+dashmap      = { workspace = true, optional = true }
+
+# DTLS termination (`dtls` feature): rustls has no DTLS, the OpenSSL backend
+# does (issue #757). Heavy C dependency — a real feature flag, per decision #31.
+openssl = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio      = { workspace = true }
+serde_json = { workspace = true }
+
+[features]
+udp = ["dep:async-trait", "dep:pingora-core", "dep:tokio", "dep:tracing", "dep:dashmap"]
+dtls = ["udp", "dep:openssl"]

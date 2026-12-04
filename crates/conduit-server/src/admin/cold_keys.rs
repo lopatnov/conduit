@@ -20,17 +20,38 @@ pub(super) fn tcp_by_port(
     out
 }
 
-/// The first port of the claim that owns every TCP port: the ports of one site share a group. One TCP service is
-/// registered per site, with its own limits, so folding two sites into a range — or cutting a range into sites —
-/// with identical blocks moves a port between services, which the per-port block comparison alone cannot see.
-/// Whether a port whose group key changed really moved is `tcp_group_changed`'s call: an edited range (grown or
-/// shrunk into ports nothing else claims) changes this map for every kept port without moving any of them.
-pub(super) fn tcp_group_by_port(
+/// The `udp` block of every UDP site, by every port it listens on (same shape as [`tcp_by_port`]): the whole
+/// block is cold, because the UDP services — sockets, session tables and limits — are built once, at start.
+pub(super) fn udp_by_port(
     cfg: &crate::config::schema::AppConfig,
+) -> std::collections::BTreeMap<u16, &crate::config::schema::UdpConfig> {
+    let mut out = std::collections::BTreeMap::new();
+    for site in &cfg.sites {
+        if let Some(udp) = site.udp.as_ref() {
+            let claim = site
+                .port
+                .unwrap_or_else(|| crate::config::schema::SitePort::single(80));
+            for p in claim.ports() {
+                out.entry(p).or_insert(udp);
+            }
+        }
+    }
+    out
+}
+
+/// The first port of the claim that owns every port of one of the relay sites (`block` tells `tcp` from `udp`):
+/// one service is registered per site, with its own limits, so folding two sites into a range — or cutting a
+/// range into sites — with identical blocks moves a port between services, which the per-port block comparison
+/// alone cannot see. Whether a port whose group key changed really moved is `group_changed`'s call: an edited
+/// range (grown or shrunk into ports nothing else claims) changes this map for every kept port without moving
+/// any of them.
+fn group_by_port(
+    cfg: &crate::config::schema::AppConfig,
+    block: fn(&crate::config::schema::SiteConfig) -> bool,
 ) -> std::collections::BTreeMap<u16, u16> {
     let mut out = std::collections::BTreeMap::new();
     for site in &cfg.sites {
-        if site.tcp.is_some() {
+        if block(site) {
             let claim = site
                 .port
                 .unwrap_or_else(|| crate::config::schema::SitePort::single(80));
@@ -42,15 +63,31 @@ pub(super) fn tcp_group_by_port(
     out
 }
 
-/// The claim that owns every TCP port, by port: `port -> the whole `SitePort` (a range or a single port) of the
-/// site that claims it` (the first site wins for a repeated port). `tcp_group_changed` compares the two claims
-/// of a port to tell a range that was merely edited from ports that moved between services.
-pub(super) fn tcp_claim_by_port(
+/// [`group_by_port`] for the `tcp` sites.
+pub(super) fn tcp_group_by_port(
     cfg: &crate::config::schema::AppConfig,
+) -> std::collections::BTreeMap<u16, u16> {
+    group_by_port(cfg, |site| site.tcp.is_some())
+}
+
+/// [`group_by_port`] for the `udp` sites.
+pub(super) fn udp_group_by_port(
+    cfg: &crate::config::schema::AppConfig,
+) -> std::collections::BTreeMap<u16, u16> {
+    group_by_port(cfg, |site| site.udp.is_some())
+}
+
+/// The claim that owns every port of one of the relay sites, by port: `port -> the whole `SitePort` (a range
+/// or a single port) of the site that claims it` (the first site wins for a repeated port). `group_changed`
+/// compares the two claims of a port to tell a range that was merely edited from ports that moved between
+/// services.
+fn claim_by_port(
+    cfg: &crate::config::schema::AppConfig,
+    block: fn(&crate::config::schema::SiteConfig) -> bool,
 ) -> std::collections::BTreeMap<u16, crate::config::schema::SitePort> {
     let mut out = std::collections::BTreeMap::<u16, crate::config::schema::SitePort>::new();
     for site in &cfg.sites {
-        if site.tcp.is_some() {
+        if block(site) {
             let claim = site
                 .port
                 .unwrap_or_else(|| crate::config::schema::SitePort::single(80));
@@ -62,14 +99,29 @@ pub(super) fn tcp_claim_by_port(
     out
 }
 
-/// `true` when reloading makes `port` belong to another TCP service than it does now.
+/// [`claim_by_port`] for the `tcp` sites.
+pub(super) fn tcp_claim_by_port(
+    cfg: &crate::config::schema::AppConfig,
+) -> std::collections::BTreeMap<u16, crate::config::schema::SitePort> {
+    claim_by_port(cfg, |site| site.tcp.is_some())
+}
+
+/// [`claim_by_port`] for the `udp` sites.
+pub(super) fn udp_claim_by_port(
+    cfg: &crate::config::schema::AppConfig,
+) -> std::collections::BTreeMap<u16, crate::config::schema::SitePort> {
+    claim_by_port(cfg, |site| site.udp.is_some())
+}
+
+/// `true` when reloading makes `port` belong to another relay service than it does now (a `tcp` or a `udp`
+/// one; the two never mix, their group maps are compared per block).
 ///
 /// Editing a range — growing or shrinking it into ports nothing else claims — moves no port between services:
 /// the kept ports keep their service, and the added ones are new listeners a restart must build anyway. Ports
 /// do move when sites are folded into a range or a range is cut into sites, and when a vanished site's ports
 /// are kept by another: the port's other config side claims it for a different service, which changes the
 /// admission (`maxConnections` counts the whole service) the port lives under.
-pub(super) fn tcp_group_changed(
+pub(super) fn group_changed(
     old_group: &std::collections::BTreeMap<u16, u16>,
     old_claims: &std::collections::BTreeMap<u16, crate::config::schema::SitePort>,
     new_group: &std::collections::BTreeMap<u16, u16>,

@@ -12,7 +12,7 @@ use super::{
     HotReloadConfig, Http2Config, IpFilterConfig, JwtAuthConfig, LimitsConfig, LoggingConfig,
     MetricsConfig, MiddlewareEntry, OutlierDetectionConfig, ProxyConfig, ProxyProtocolConfig,
     RateLimitConfig, RedirectRule, ResponseTimeConfig, RouteConfig, SecurityHeadersConfig,
-    SitePort, StaticConfig, StaticOptions, TcpConfig, TlsConfig, UploadConfig,
+    SitePort, StaticConfig, StaticOptions, TcpConfig, TlsConfig, UdpConfig, UploadConfig,
 };
 
 // ── Site config ────────────────────────────────────────────────────────────
@@ -109,6 +109,24 @@ pub struct SiteConfig {
     /// ```
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tcp: Option<TcpConfig>,
+    /// UDP datagram proxy — forward datagrams to an upstream UDP address without any parsing.
+    ///
+    /// A session is a client `IP:port` pinned to one upstream for its whole
+    /// life, so multi-datagram exchanges reach one backend. Useful for DNS,
+    /// NTP, QUIC, WireGuard, game servers. Cannot be combined with `proxy`,
+    /// `static`, or other HTTP features on the same site. Set `port` at the
+    /// site level (a port range works, like `tcp`).
+    ///
+    /// ```yaml
+    /// sites:
+    ///   - port: 53
+    ///     udp:
+    ///       targets: ["dns-primary:53", "dns-secondary:53"]
+    ///       strategy: round-robin   # optional; default: round-robin
+    ///       idleTimeoutSecs: 20     # optional; default: 20, 0 = never
+    /// ```
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udp: Option<UdpConfig>,
     /// Accept the PROXY protocol (v1 and v2) on this site's port: the load balancer in front of Conduit sends the
     /// real client address and Conduit uses it for `ipFilter`, rate limits, connection caps, logs and
     /// `X-Forwarded-For` (see [`ProxyProtocolConfig`]). The header is read before HTTP parsing, the TLS handshake or TCP

@@ -10,8 +10,9 @@ use pingora_core::services::background::BackgroundService;
 use serde_json::{json, Value};
 
 use super::cold_keys::{
-    acme_by_host, https_client_auth_by_port, proxy_protocol_by_port, tcp_by_port,
-    tcp_claim_by_port, tcp_group_by_port, tcp_group_changed, tcp_tls_by_port,
+    acme_by_host, group_changed, https_client_auth_by_port, proxy_protocol_by_port, tcp_by_port,
+    tcp_claim_by_port, tcp_group_by_port, tcp_tls_by_port, udp_by_port, udp_claim_by_port,
+    udp_group_by_port,
 };
 use crate::config;
 use crate::config::schema::LoggingConfig;
@@ -378,7 +379,8 @@ fn bound_listeners(
 ///
 /// Cold fields: `global.workers`, `global.shutdownTimeoutSecs`, `global.admin.bind`, `global.redis.url`,
 /// the set of bound listener ports, each port's `tls.cert`/`tls.key`/`tls.clientAuth`, every field of a site's `tls.acme`, the `tcp`
-/// block and the `tls` block of every TCP site (the TCP services are registered once, at start).
+/// block and the `tls` block of every TCP site and the `udp` block of every UDP site (those services are
+/// registered once, at start).
 pub(crate) fn detect_cold_changes(
     old: &crate::config::schema::AppConfig,
     new: &crate::config::schema::AppConfig,
@@ -479,9 +481,30 @@ pub(crate) fn detect_cold_changes_in(
         .collect::<std::collections::BTreeSet<_>>()
     {
         if old_t.get(port) != new_t.get(port)
-            || tcp_group_changed(&old_g, &old_c, &new_g, &new_c, *port)
+            || group_changed(&old_g, &old_c, &new_g, &new_c, *port)
         {
             cold.push(format!("sites[port {port}].tcp"));
+        }
+    }
+
+    // UDP sites: same reasoning as the TCP ones — the datagram services are registered once, at start, with
+    // their `udp` block (its targets, limits, timeouts and `dtls` certificate), so adding, removing or
+    // changing one would silently keep the old behaviour until a restart (issue #757).
+    let old_u = udp_by_port(old);
+    let new_u = udp_by_port(new);
+    let old_ug = udp_group_by_port(old);
+    let new_ug = udp_group_by_port(new);
+    let old_uc = udp_claim_by_port(old);
+    let new_uc = udp_claim_by_port(new);
+    for port in old_u
+        .keys()
+        .chain(new_u.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        if old_u.get(port) != new_u.get(port)
+            || group_changed(&old_ug, &old_uc, &new_ug, &new_uc, *port)
+        {
+            cold.push(format!("sites[port {port}].udp"));
         }
     }
 

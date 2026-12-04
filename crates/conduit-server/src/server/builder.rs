@@ -17,6 +17,8 @@ use crate::config::schema::{AppConfig, SiteConfig};
 use conduit_runtime::proxy::service::{AppState, ConduitProxy};
 #[cfg(feature = "upload")]
 use conduit_runtime::upload::UploadService;
+#[cfg(feature = "udp")]
+use conduit_udp::proxy::{PortBinding, PortSpec, UdpProxyService};
 
 #[cfg(feature = "acme")]
 use super::acme_certs::{obtain_acme_certs, plan_acme_renewals};
@@ -258,6 +260,12 @@ pub fn run_server(
     #[cfg(not(feature = "tcp"))]
     let tcp_ports: Vec<u16> = Vec::new();
 
+    // UDP datagram proxy background service.
+    #[cfg(feature = "udp")]
+    let udp_ports = register_udp_proxy_services(&config, &mut server)?;
+    #[cfg(not(feature = "udp"))]
+    let udp_ports: Vec<u16> = Vec::new();
+
     // HTTP → HTTPS redirect services.
     let redirect_ports = register_http_redirect_services(&config, &state, &mut server);
 
@@ -276,11 +284,12 @@ pub fn run_server(
             .keys()
             .copied()
             .chain(tcp_ports.iter().copied())
+            .chain(udp_ports.iter().copied())
             .collect();
         plan_acme_renewals(&config, &token_ports, &other_ports)
     };
     #[cfg(not(feature = "acme"))]
-    let _ = (&redirect_ports, &tcp_ports);
+    let _ = (&redirect_ports, &tcp_ports, &udp_ports);
 
     let admin = AdminApiService {
         state: state.clone(),
@@ -369,6 +378,71 @@ fn register_tcp_proxy_services(
             proxy_protocol = site.proxy_protocol.is_some(),
             "TCP proxy service registered"
         );
+    }
+    Ok(bound)
+}
+
+/// Register the UDP datagram proxy service for the sites with a `udp` block. The sockets are bound here,
+/// synchronously, so a busy or unbindable port fails the start-up with a clear error, before any task exists
+/// to race for it (as a TCP listener's does). One background service drives every bound port.
+///
+/// A site with `udp.dtls` in a build without the `dtls` feature is refused instead of served in the clear:
+/// downgrading DTLS to plaintext is not a warning, it is a different port.
+///
+/// Returns the ports that were bound.
+#[cfg(feature = "udp")]
+fn register_udp_proxy_services(
+    config: &AppConfig,
+    server: &mut Server,
+) -> anyhow::Result<Vec<u16>> {
+    let mut bound = Vec::new();
+    let mut bindings = Vec::new();
+    for (site_index, site) in config.sites.iter().enumerate() {
+        let Some(ref udp_cfg) = site.udp else {
+            continue;
+        };
+        let claim = site
+            .port
+            .unwrap_or_else(|| crate::config::schema::SitePort::single(80));
+        if udp_cfg.targets.is_empty() {
+            tracing::warn!(
+                "UDP site on port {claim} has no targets — skipped",
+                claim = claim
+            );
+            continue;
+        }
+        #[cfg(not(feature = "udp-dtls"))]
+        if udp_cfg.dtls.is_some() {
+            anyhow::bail!(
+                "site {site_index} on port {claim} sets udp.dtls but Conduit was compiled without \
+                 the `dtls` feature: the port would serve plaintext where DTLS was asked for — \
+                 recompile with `--features udp-dtls`",
+                claim = claim
+            );
+        }
+        for port in claim.ports() {
+            let socket = std::net::UdpSocket::bind(("0.0.0.0", port)).map_err(|e| {
+                anyhow::anyhow!("failed to bind UDP port {port} for a udp site: {e}")
+            })?;
+            let spec = Arc::new(PortSpec::new(site_index, port, udp_cfg));
+            bindings.push(PortBinding {
+                std_socket: socket,
+                spec,
+            });
+        }
+        bound.extend(claim.ports());
+        tracing::info!(
+            port = %claim,
+            targets = udp_cfg.targets.join(", "),
+            dtls = udp_cfg.dtls.is_some(),
+            "UDP proxy service registered"
+        );
+    }
+    if !bindings.is_empty() {
+        server.add_service(background_service(
+            "udp-proxy",
+            UdpProxyService::new(bindings),
+        ));
     }
     Ok(bound)
 }

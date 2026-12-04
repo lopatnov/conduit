@@ -28,6 +28,7 @@ lopatnov-conduit-config-core = { workspace = true }
 lopatnov-conduit-otlp             = { workspace = true }
 lopatnov-conduit-acme             = { workspace = true }
 lopatnov-conduit-tcp              = { workspace = true }
+lopatnov-conduit-udp              = { workspace = true }
 lopatnov-conduit-upload           = { workspace = true }
 lopatnov-conduit-faults           = { workspace = true }
 lopatnov-conduit-auth-jwt         = { workspace = true }

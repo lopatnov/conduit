@@ -48,6 +48,7 @@ lopatnov-conduit-ratelimit       = { workspace = true }
 lopatnov-conduit-redirects       = { workspace = true }
 lopatnov-conduit-static          = { workspace = true }
 lopatnov-conduit-tcp             = { workspace = true }
+lopatnov-conduit-udp             = { workspace = true }
 lopatnov-conduit-upload          = { workspace = true }
 
 # The Kubernetes provider (`KubernetesProvider`, CRD types) — the whole `config::kubernetes` module (and this
@@ -107,6 +108,10 @@ disk-cache = ["cache", "lopatnov-conduit-cache/disk-cache", "lopatnov-conduit-ru
 acme = ["lopatnov-conduit-acme/acme", "lopatnov-conduit-runtime/acme"]
 # Raw TCP passthrough proxy services.
 tcp = ["lopatnov-conduit-tcp/tcp"]
+# UDP datagram proxy background service.
+udp = ["lopatnov-conduit-udp/udp"]
+# DTLS termination for the UDP proxy (implies `udp`).
+udp-dtls = ["udp", "lopatnov-conduit-udp/dtls"]
 # File upload handler background service.
 upload = ["lopatnov-conduit-upload/upload", "lopatnov-conduit-runtime/upload"]
 # Browser hot-reload file watcher, spawned by the Admin API supervisor. The watcher itself is reached through

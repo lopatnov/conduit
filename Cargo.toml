@@ -42,6 +42,7 @@ lopatnov-conduit-cli         = { path = "crates/conduit-cli", version = "2.4.0" 
 lopatnov-conduit-otlp        = { path = "crates/conduit-otlp", version = "2.4.0" }
 lopatnov-conduit-acme        = { path = "crates/conduit-acme", version = "2.4.0" }
 lopatnov-conduit-tcp         = { path = "crates/conduit-tcp", version = "2.4.0" }
+lopatnov-conduit-udp         = { path = "crates/conduit-udp", version = "2.4.0" }
 lopatnov-conduit-upload      = { path = "crates/conduit-upload", version = "2.4.0" }
 lopatnov-conduit-faults      = { path = "crates/conduit-faults", version = "2.4.0" }
 lopatnov-conduit-auth-jwt    = { path = "crates/conduit-auth-jwt", version = "2.4.0" }
@@ -138,6 +139,8 @@ subtle    = "2"   # constant-time comparisons (admin token auth)
 libc      = "0.2" # O_NOFOLLOW for atomic symlink-safe file open (Unix) — crates/conduit-core, crates/conduit-acme
 url       = "2"   # URL parsing for proxy-loop and SSRF detection
 httpdate  = "1"
+# DTLS termination for the UDP proxy (`udp-dtls` feature, issue #757): rustls has no DTLS.
+openssl   = "0.10"
 http      = "1"
 base64    = "0.23"
 hmac      = "0.13"
@@ -326,6 +329,12 @@ lopatnov-conduit-tcp.workspace         = true
 # Only the real upload server is gated, via `lopatnov-conduit-upload/upload`
 # in the `upload` feature below.
 lopatnov-conduit-upload.workspace      = true
+# Mandatory (like the crates above), not `optional = true`: `UdpConfig`
+# and the `sites[].udp` field must stay parseable in every build so
+# `feature_warnings()` can keep warning on a config-without-feature mismatch.
+# Only the real UdpProxy is gated, via `lopatnov-conduit-udp/udp` in the
+# `udp` feature below.
+lopatnov-conduit-udp.workspace         = true
 # Mandatory (like the crates above), not `optional = true`: `FaultInjectionConfig`
 # and the `sites[].faultInjection` field must stay parseable in every build
 # so `feature_warnings()` can keep warning on a config-without-feature
@@ -821,6 +830,19 @@ jemalloc = ["dep:tikv-jemallocator"]
 # [dependencies] comment above); this only forwards into that crate's own
 # `tcp` feature, which gates the real `TcpProxy`.
 tcp = ["lopatnov-conduit-tcp/tcp", "lopatnov-conduit-server/tcp"]
+# UDP datagram proxy (`udp: { targets, ... }` site config, issue #757). `UdpConfig`
+# moved to `crates/conduit-udp` and is always a dependency (see the
+# [dependencies] comment above); this only forwards into that crate's own
+# `udp` feature, which gates the real `UdpProxyService`.
+udp = ["lopatnov-conduit-udp/udp", "lopatnov-conduit-server/udp"]
+# DTLS termination for the UDP proxy (`udp.dtls` site config). Not part of
+# `full`: it pulls in OpenSSL, a C toolchain dependency that would otherwise
+# weigh down every full build (`--features udp-dtls` opts in).
+udp-dtls = [
+    "udp",
+    "lopatnov-conduit-udp/dtls",
+    "lopatnov-conduit-server/udp-dtls",
+]
 # File upload handler (upload: { path, dir } site config). `UploadConfig`
 # moved to `crates/conduit-upload` (#114/#131) and is always a dependency
 # (see the [dependencies] comment above); this only forwards into that
@@ -987,7 +1009,7 @@ gateway = [
 full = [
     "standard",
     "rhai", "wasm", "ext-proc",
-    "tcp", "upload",
+    "tcp", "upload", "udp",
     "redis", "disk-cache",
     "fault-injection",
     "otlp",
