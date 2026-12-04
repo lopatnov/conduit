@@ -111,6 +111,7 @@ pub(crate) async fn relay(
                 tried[target_idx] = true;
                 match spec.targets.pick_untried(&tried, Some(spec.port)) {
                     Some((next, addr)) => {
+                        spec.counters.rehomes.fetch_add(1, Ordering::Relaxed);
                         target_idx = next;
                         target_addr = addr;
                     }
@@ -397,6 +398,7 @@ fn is_unreachable(e: &std::io::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::UdpConfig;
 
     #[test]
     fn a_transport_refusal_is_recognized_as_unreachable() {
@@ -412,5 +414,369 @@ mod tests {
         assert!(!is_unreachable(&std::io::Error::from(
             std::io::ErrorKind::PermissionDenied
         )));
+    }
+
+    // ── The harness: a real listening socket, a client socket, and the test itself as the upstream ──
+
+    struct Rig {
+        spec: Arc<PortSpec>,
+        listen: Arc<UdpSocket>,
+        upstream: UdpSocket,
+        client: (UdpSocket, SocketAddr),
+        shutdown_tx: tokio::sync::watch::Sender<bool>,
+    }
+
+    impl Rig {
+        /// A site with one target (the socket the test drives as the upstream), the given idle timeout and
+        /// `responsesPerPacket`, and a listening socket to match. The client socket is bound but sends nothing
+        /// by itself: the test feeds datagrams through the session queue like the listen loop would.
+        async fn new(idle_timeout_secs: Option<u64>, responses_per_packet: Option<u32>) -> Self {
+            let listen = std::sync::Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            let upstream = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let client_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let client_addr = client_socket.local_addr().unwrap();
+            let cfg = UdpConfig {
+                targets: vec![upstream.local_addr().unwrap().to_string()],
+                idle_timeout_secs,
+                responses_per_packet,
+                ..UdpConfig::default()
+            };
+            let spec = Arc::new(PortSpec::new(
+                0,
+                listen.local_addr().unwrap().port(),
+                &cfg,
+                None,
+                None,
+            ));
+            let (shutdown_tx, _) = tokio::sync::watch::channel(false);
+            Self {
+                spec,
+                listen,
+                upstream,
+                client: (client_socket, client_addr),
+                shutdown_tx,
+            }
+        }
+
+        /// Create the session (as the listen loop does on a first datagram) and spawn its relay task pinned
+        /// to `target` (a raw target string of the config, indexed from 0).
+        async fn spawn_relay(&self, target_idx: usize) -> tokio::sync::mpsc::Sender<Vec<u8>> {
+            let target = self.spec.targets.targets[target_idx].raw.clone();
+            let new = self
+                .spec
+                .sessions
+                .get_or_create(self.client.1, target.clone())
+                .expect("the first session is always admitted")
+                .1
+                .expect("get_or_create created one");
+            let upstream_addr = target.clone();
+            tokio::spawn(relay(
+                Arc::clone(&self.listen),
+                Arc::clone(&self.spec),
+                self.client.1,
+                Downlink::Plain {
+                    wire: self.client.1,
+                },
+                new.rx,
+                new.permit,
+                new.state,
+                target_idx,
+                upstream_addr,
+                self.shutdown_tx.subscribe(),
+            ));
+            new.tx
+        }
+
+        async fn upstream_recv(&self) -> (Vec<u8>, SocketAddr) {
+            let mut buf = vec![0u8; MAX_DATAGRAM];
+            let (n, peer) =
+                tokio::time::timeout(Duration::from_secs(10), self.upstream.recv_from(&mut buf))
+                    .await
+                    .expect("the upstream got a datagram in time")
+                    .expect("recv_from works");
+            (buf[..n].to_vec(), peer)
+        }
+
+        /// The upstream's answer back over the wire to `peer` — the socket the request came from (the
+        /// relay's ephemeral upstream socket; the relay forwards it to the client from the site's port).
+        async fn upstream_reply(&self, peer: SocketAddr, payload: &[u8]) {
+            self.upstream.send_to(payload, peer).await.unwrap();
+        }
+
+        async fn client_recv(&self) -> Vec<u8> {
+            let mut buf = vec![0u8; MAX_DATAGRAM];
+            let (n, _) =
+                tokio::time::timeout(Duration::from_secs(5), self.client.0.recv_from(&mut buf))
+                    .await
+                    .expect("the client got an answer in time")
+                    .expect("recv_from works");
+            buf[..n].to_vec()
+        }
+    }
+
+    /// A client datagram goes to the pinned upstream and the answer comes back from the listening socket.
+    #[tokio::test]
+    async fn a_client_datagram_is_relayed_and_the_answer_rides_the_listening_socket() {
+        let rig = Rig::new(None, None).await;
+        let tx = rig.spawn_relay(0).await;
+
+        tx.send(b"ping".to_vec()).await.unwrap();
+        let (payload, peer) = rig.upstream_recv().await;
+        assert_eq!(payload, b"ping");
+        rig.upstream_reply(peer, b"pong").await;
+        assert_eq!(rig.client_recv().await, b"pong");
+
+        assert_eq!(
+            rig.spec
+                .counters
+                .relayed_to_upstream
+                .load(Ordering::Relaxed),
+            1
+        );
+        assert_eq!(
+            rig.spec.counters.relayed_to_client.load(Ordering::Relaxed),
+            1
+        );
+        assert!(
+            rig.spec.sessions.get(rig.client.1).is_some(),
+            "with no responsesPerPacket the session outlives the exchange"
+        );
+        rig.shutdown_tx.send(true).unwrap();
+    }
+
+    /// `responsesPerPacket` ends the session once the expected answers have settled.
+    #[tokio::test]
+    async fn responses_per_packet_retires_the_session_after_the_answers() {
+        let rig = Rig::new(None, Some(1)).await;
+        let tx = rig.spawn_relay(0).await;
+
+        tx.send(b"one".to_vec()).await.unwrap();
+        let (_, peer) = rig.upstream_recv().await;
+        rig.upstream_reply(peer, b"1").await;
+        assert_eq!(rig.client_recv().await, b"1");
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while rig.spec.sessions.get(rig.client.1).is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the session retires once the reply count settles");
+    }
+
+    /// A datagram queued behind the request the last answer belongs to is relayed before the
+    /// `responsesPerPacket` end: the client that pipelines A and B faster than A's answer arrives
+    /// gets both upstream (and both answers), nothing accepted is dropped.
+    #[tokio::test]
+    async fn a_datagram_queued_behind_the_last_answer_is_still_relayed() {
+        let rig = Rig::new(None, Some(1)).await;
+        let tx = rig.spawn_relay(0).await;
+
+        tx.send(b"A".to_vec()).await.unwrap();
+        let (_, peer) = rig.upstream_recv().await;
+        // B is queued before A is answered, so the early end always finds it: the relay sees the answer,
+        // closes admission and drains — B must ride that drain to the upstream, and both answers must
+        // reach the client, whichever select arm wins.
+        tx.send(b"B".to_vec()).await.unwrap();
+        rig.upstream_reply(peer, b"a").await;
+        let (payload, peer) = rig.upstream_recv().await;
+        assert_eq!(payload, b"B", "B is not dropped by the early end");
+        rig.upstream_reply(peer, b"b").await;
+        let answers = [rig.client_recv().await, rig.client_recv().await];
+        assert!(
+            answers.contains(&b"a".to_vec()) && answers.contains(&b"b".to_vec()),
+            "{answers:?}"
+        );
+
+        assert_eq!(
+            rig.spec
+                .counters
+                .relayed_to_upstream
+                .load(Ordering::Relaxed),
+            2
+        );
+        assert_eq!(
+            rig.spec.counters.relayed_to_client.load(Ordering::Relaxed),
+            2
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while rig.spec.sessions.get(rig.client.1).is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the session ends after B's answer settles");
+    }
+
+    /// A session quiet past the idle timeout is retired and its slot freed.
+    #[tokio::test]
+    async fn the_idle_timeout_retires_a_quiet_session() {
+        let rig = Rig::new(Some(1), None).await; // the smallest timeout the config can say
+        let tx = rig.spawn_relay(0).await;
+        tx.send(b"only".to_vec()).await.unwrap();
+        assert_eq!(rig.upstream_recv().await.0, b"only");
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while rig.spec.sessions.get(rig.client.1).is_some() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("a session quiet past the idle timeout is retired");
+        // The relay task itself has ended: its channel is closed, a next queue send fails.
+        tokio::time::timeout(Duration::from_secs(5), tx.closed())
+            .await
+            .expect("the relay task dropped its receiver");
+    }
+
+    /// The pinned target that does not resolve costs one retry: the relay moves to the remaining target
+    /// and the session works there.
+    #[tokio::test]
+    async fn a_first_pick_that_fails_to_resolve_tries_the_remaining_target() {
+        let listen = std::sync::Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let upstream = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client_addr = client.local_addr().unwrap();
+        // `.invalid` is reserved and never resolves (RFC 6761), so the pinned first target fails the
+        // lookup and the remaining one (the echo socket) must take over.
+        let cfg = UdpConfig {
+            targets: vec![
+                "conduit-does-not-resolve.invalid:53".to_owned(),
+                upstream.local_addr().unwrap().to_string(),
+            ],
+            ..UdpConfig::default()
+        };
+        let spec = Arc::new(PortSpec::new(
+            0,
+            listen.local_addr().unwrap().port(),
+            &cfg,
+            None,
+            None,
+        ));
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let new = spec
+            .sessions
+            .get_or_create(
+                client_addr,
+                "conduit-does-not-resolve.invalid:53".to_owned(),
+            )
+            .unwrap()
+            .1
+            .unwrap();
+        tokio::spawn(relay(
+            Arc::clone(&listen),
+            Arc::clone(&spec),
+            client_addr,
+            Downlink::Plain { wire: client_addr },
+            new.rx,
+            new.permit,
+            new.state,
+            0,
+            "conduit-does-not-resolve.invalid:53".to_owned(),
+            shutdown_rx,
+        ));
+
+        new.tx
+            .send(b"via the second target".to_vec())
+            .await
+            .unwrap();
+        let mut buf = vec![0u8; MAX_DATAGRAM];
+        // 15s, not 5: a slow resolver (a CI box waiting out its DNS timeouts on the reserved name)
+        // delays only the first, failing lookup — the takeover and the datagram itself are instant.
+        let n = tokio::time::timeout(Duration::from_secs(15), upstream.recv(&mut buf))
+            .await
+            .expect("the datagram reached the second target")
+            .unwrap();
+        assert_eq!(&buf[..n], b"via the second target");
+        assert_eq!(
+            spec.counters.rehomes.load(Ordering::Relaxed),
+            1,
+            "the takeover counted"
+        );
+        shutdown_tx.send(true).unwrap();
+        let _ = client;
+    }
+
+    /// An upstream refusal — the ICMP of a datagram already sent — marks the target down and re-homes the
+    /// session onto the next one; the datagram that drew the refusal is retried there, so it still arrives.
+    /// The kernel reports the pending ICMP on the socket's next syscall: on Linux tokio's `readable()` does
+    /// not wake for a bare error, so the relay learns of the refusal on its next send (the `forward` path);
+    /// the receive-side branch covers the platforms where readiness does surface it. The test keeps the
+    /// datagrams coming until one of them draws the refusal, whatever moment the kernel picks.
+    #[tokio::test]
+    async fn an_upstream_refusal_rehomes_the_session_onto_the_next_target() {
+        let listen = std::sync::Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let upstream = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client_addr = client.local_addr().unwrap();
+        // Port 9 on localhost is a sink nobody listens to here: sending to it draws an ICMP refusal.
+        let cfg = UdpConfig {
+            targets: vec![
+                "127.0.0.1:9".to_owned(),
+                upstream.local_addr().unwrap().to_string(),
+            ],
+            ..UdpConfig::default()
+        };
+        let spec = Arc::new(PortSpec::new(
+            0,
+            listen.local_addr().unwrap().port(),
+            &cfg,
+            None,
+            None,
+        ));
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let new = spec
+            .sessions
+            .get_or_create(client_addr, "127.0.0.1:9".to_owned())
+            .unwrap()
+            .1
+            .unwrap();
+        tokio::spawn(relay(
+            Arc::clone(&listen),
+            Arc::clone(&spec),
+            client_addr,
+            Downlink::Plain { wire: client_addr },
+            new.rx,
+            new.permit,
+            new.state,
+            0,
+            "127.0.0.1:9".to_owned(),
+            shutdown_rx,
+        ));
+
+        let mut buf = vec![0u8; MAX_DATAGRAM];
+        let n = tokio::time::timeout(Duration::from_secs(20), async {
+            for i in 0..40u32 {
+                if new
+                    .tx
+                    .send(format!("datagram {i}").into_bytes())
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            upstream.recv(&mut buf).await
+        })
+        .await
+        .expect("a datagram reached the live target after the refusal")
+        .unwrap();
+        assert!(
+            buf[..n].starts_with(b"datagram "),
+            "the delivered datagram is the one the refusal was drawn with: {}",
+            String::from_utf8_lossy(&buf[..n])
+        );
+        assert_eq!(
+            spec.counters.rehomes.load(Ordering::Relaxed),
+            1,
+            "the takeover counted"
+        );
+        assert_eq!(
+            spec.counters.upstream_errors.load(Ordering::Relaxed),
+            1,
+            "exactly one send drew the refusal"
+        );
+        shutdown_tx.send(true).unwrap();
     }
 }
