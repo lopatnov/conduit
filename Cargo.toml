@@ -564,6 +564,9 @@ tracing-subscriber.workspace = true
 # --- TLS ---
 # rustls: the integration tests `tests/proxy_protocol.rs` and `tests/tcp_tls.rs` drive a TLS client directly.
 rustls.workspace = true
+# openssl (optional, `udp-dtls`): the DTLS end-to-end test in `tests/udp.rs` drives a DTLS client
+# directly, like the rustls tests above do for TLS.
+openssl = { workspace = true, optional = true }
 
 # --- Utilities ---
 bytes.workspace     = true
@@ -842,6 +845,7 @@ udp-dtls = [
     "udp",
     "lopatnov-conduit-udp/dtls",
     "lopatnov-conduit-server/udp-dtls",
+    "dep:openssl",
 ]
 # File upload handler (upload: { path, dir } site config). `UploadConfig`
 # moved to `crates/conduit-upload` (#114/#131) and is always a dependency
@@ -1115,6 +1119,10 @@ required-features = ["tcp"]
 [[test]]
 name = "tcp_tls"
 required-features = ["tcp"]
+
+[[test]]
+name = "udp"
+required-features = ["udp"]
 
 # ── Tests that proxy real traffic (issue #144) ───────────────────────────────
 # Every test in these files sends requests through Conduit to a mock upstream,

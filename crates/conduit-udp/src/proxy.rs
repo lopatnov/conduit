@@ -535,6 +535,12 @@ async fn deliver(
         .create(client, spec.targets.targets[target_idx].raw.clone())
     {
         Ok(session) => {
+            // The datagram that created the session is the first one it relays: into the queue the
+            // relay task drains, before the task is spawned. The queue is empty at birth, so this
+            // cannot fail for capacity — only if the site is shutting down (the task never reads).
+            if session.tx.try_send(payload.to_vec()).is_err() {
+                spec.counters.queue_dropped.fetch_add(1, Ordering::Relaxed);
+            }
             tokio::spawn(relay(
                 Arc::clone(listen),
                 Arc::clone(spec),

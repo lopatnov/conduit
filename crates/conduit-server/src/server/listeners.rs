@@ -51,8 +51,8 @@ fn classify_site_port(
     port_tls: &mut TlsPortMap,
     port_plain: &mut HashSet<u16>,
 ) {
-    // TCP-proxy sites manage their own listeners — skip HTTP port classification.
-    if site.tcp.is_some() {
+    // TCP-proxy and UDP-datagram sites manage their own listeners — skip HTTP port classification.
+    if site.tcp.is_some() || site.udp.is_some() {
         return;
     }
 

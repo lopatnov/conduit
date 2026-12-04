@@ -162,9 +162,11 @@ pub struct SessionHandle {
     pub state: Arc<SessionState>,
 }
 
-/// What a created session hands its relay task: the queue receiver it drains, the permit that keeps the cap
+/// What a created session hands its relay task: the queue receiver it drains, the sender the listen
+/// loop puts the creating datagram into (the first one the session relays), the permit that keeps the cap
 /// counts while the session lives, and the shared state.
 pub struct NewSession {
+    pub tx: mpsc::Sender<Vec<u8>>,
     pub rx: mpsc::Receiver<Vec<u8>>,
     pub permit: Permit,
     pub state: Arc<SessionState>,
@@ -215,11 +217,16 @@ impl SessionTable {
         self.map.insert(
             client,
             SessionHandle {
-                tx,
+                tx: tx.clone(),
                 state: Arc::clone(&state),
             },
         );
-        Ok(NewSession { rx, permit, state })
+        Ok(NewSession {
+            tx,
+            rx,
+            permit,
+            state,
+        })
     }
 
     /// End the session of `client` (its relay task is the only caller).

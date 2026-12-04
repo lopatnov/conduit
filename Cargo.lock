@@ -2806,6 +2806,7 @@ dependencies = [
  "lopatnov-conduit-upload",
  "lopatnov-conduit-upstream",
  "mimalloc",
+ "openssl",
  "p256",
  "rcgen",
  "reqwest",

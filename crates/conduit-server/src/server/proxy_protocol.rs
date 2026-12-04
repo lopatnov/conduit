@@ -46,7 +46,13 @@ pub(super) fn hooks_for_sites(
 ) -> anyhow::Result<SiteProxyProtocolHooks> {
     let mut tls_ports = HashMap::new();
     let mut http_ports = HashMap::new();
-    for (i, site) in sites.iter().enumerate().filter(|(_, s)| s.tcp.is_none()) {
+    // A `udp` site is skipped: its datagram listener reads the policy from the site itself (the UDP
+    // terminator), there is no HTTP or TLS listener to hook.
+    for (i, site) in sites
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.tcp.is_none() && s.udp.is_none())
+    {
         let Some(pp) = &site.proxy_protocol else {
             continue;
         };
