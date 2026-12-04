@@ -20,8 +20,11 @@ use std::time::{Duration, Instant};
 
 use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
-use openssl::pkey::PKey;
-use openssl::ssl::{ErrorCode, Ssl, SslAcceptor, SslContext, SslMethod, SslStream};
+use openssl::ex_data::Index;
+use openssl::pkey::{PKey, Private};
+use openssl::rand::rand_bytes;
+use openssl::sign::Signer;
+use openssl::ssl::{ErrorCode, Ssl, SslAcceptor, SslContext, SslMethod, SslOptions, SslStream};
 use openssl::x509::X509;
 
 use crate::crypto::{Decrypted, PortCrypto};
@@ -30,12 +33,27 @@ use crate::throttle::Throttle;
 /// The longest decrypted payload one DTLS record can carry (2^14, the TLS plaintext maximum).
 const MAX_RECORD: usize = 16384;
 
+/// The most engines one port's terminator holds at once. Each is an OpenSSL SSL object plus its
+/// channel (kilobytes, not bytes), and a ClientHello from a fresh source address is enough to
+/// create one — so a flood of forged first flights from many addresses would otherwise grow this
+/// table without bound until the idle sweep. A datagram from a peer over the cap is dropped: the
+/// peer retransmits (every real DTLS stack does), and the sweep frees engines as peers go quiet.
+pub const MAX_ENGINES: usize = 10_000;
+
+/// The length of a HelloVerifyRequest cookie: half a SHA-256 HMAC, plenty against forgery.
+const COOKIE_LEN: usize = 16;
+
+/// The length of the per-process cookie secret (bytes).
+const COOKIE_SECRET_LEN: usize = 32;
+
 /// The DTLS termination of one port: an engine per wire peer.
 pub struct DtlsTerminator {
     ctx: SslContext,
     sessions: DashMap<SocketAddr, PeerSession>,
     /// Decides which engine errors are worth a log line (a client can cause them at will).
     throttle: Throttle,
+    /// Decides which "the engine table is full" drops are worth a log line.
+    full_throttle: Throttle,
 }
 
 struct PeerSession {
@@ -51,15 +69,16 @@ impl DtlsTerminator {
         let cert_pem = std::fs::read(cert)
             .map_err(|e| anyhow::anyhow!("dtls: cannot read the certificate {cert}: {e}"))?;
         let cert = X509::from_pem(&cert_pem)
-            .map_err(|e| anyhow::anyhow!("dtls: {cert} is not a readable PEM certificate: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("{cert} is not a readable PEM certificate: {e}"))?;
         let key_pem = std::fs::read(key)
             .map_err(|e| anyhow::anyhow!("dtls: cannot read the private key {key}: {e}"))?;
         let key = PKey::private_key_from_pem(&key_pem)
-            .map_err(|e| anyhow::anyhow!("dtls: {key} is not a readable PEM private key: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("{key} is not a readable PEM private key: {e}"))?;
         let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::dtls())?;
         builder.set_certificate(&cert)?;
         builder.set_private_key(&key)?;
         builder.check_private_key()?;
+        enable_stateless_cookies(&mut builder)?;
         Ok(Self::with_context(builder.build().into_context()))
     }
 
@@ -69,14 +88,17 @@ impl DtlsTerminator {
             ctx,
             sessions: DashMap::new(),
             throttle: Throttle::default(),
+            full_throttle: Throttle::default(),
         })
     }
 
     /// A fresh engine for a peer seen for the first time.
-    fn new_session(&self) -> Option<PeerSession> {
+    fn new_session(&self, peer: SocketAddr) -> Option<PeerSession> {
         let mut ssl = Ssl::new(&self.ctx).ok()?;
         // `Ssl::new` sets no side: without this, the handshake is refused ("connection type not set").
         ssl.set_accept_state();
+        // The cookie callbacks read the wire peer from here; it must be set before the handshake runs.
+        ssl.set_ex_data(peer_index(), peer);
         let stream = SslStream::new(ssl, Channel::default()).ok()?;
         Some(PeerSession {
             stream,
@@ -88,16 +110,25 @@ impl DtlsTerminator {
 
 impl PortCrypto for DtlsTerminator {
     fn decrypt(&self, peer: SocketAddr, datagram: &[u8]) -> Decrypted {
+        // The engine cap is checked before the entry lock below: `entry` holds the peer's shard
+        // write lock across `new_session`, and `len` re-locks every shard — checking inside would
+        // deadlock on the very first datagram. A peer that already has an engine is never refused
+        // for the cap; concurrent admissions can overshoot it by a few, which the sweep recovers.
+        if !self.sessions.contains_key(&peer) && self.sessions.len() >= MAX_ENGINES {
+            if let Some(n) = self.full_throttle.note() {
+                tracing::warn!(
+                    engines = MAX_ENGINES,
+                    dropped = n,
+                    "DTLS: the engine table is full — new peers are refused until the idle sweep frees one"
+                );
+            }
+            return Decrypted::empty();
+        }
         let mut session = match self.sessions.entry(peer) {
             Entry::Occupied(e) => e.into_ref(),
-            Entry::Vacant(e) => match self.new_session() {
+            Entry::Vacant(e) => match self.new_session(peer) {
                 Some(s) => e.insert(s),
-                None => {
-                    if let Some(n) = self.throttle.note() {
-                        tracing::warn!(errors = n, "DTLS: cannot start an engine for a new peer");
-                    }
-                    return Decrypted::empty();
-                }
+                None => return Decrypted::empty(),
             },
         };
         session.last_seen = Instant::now();
@@ -195,6 +226,92 @@ impl PortCrypto for DtlsTerminator {
             self.sessions.retain(|_, s| s.last_seen > cutoff);
         }
     }
+}
+
+/// Switch the context's handshakes to stateless DTLS cookies (RFC 6347 §4.2.1): the answer to a
+/// ClientHello that carries no valid cookie is a bare HelloVerifyRequest, and the full flight
+/// (the certificate) is only sent to a peer that has proved it can receive at its address.
+///
+/// Without this, a ClientHello with a **spoofed source address** makes the server send its
+/// certificate flight to the victim: a few hundred request bytes buy a few kilobytes of answer —
+/// an amplification vector no datagram service should ship. With it, a cookie only helps the
+/// address it was issued for (it is an HMAC of the peer address under a per-process secret), so a
+/// captured cookie is worthless from any other address and a spoofed ClientHello costs as much as
+/// it sends. Real clients pay one extra round trip on the first handshake.
+///
+/// The callbacks never panic through the FFI boundary: an internal failure yields an empty cookie
+/// (the handshake fails and the peer retries) or a failed verification, never an unwind.
+fn enable_stateless_cookies(builder: &mut openssl::ssl::SslContextBuilder) -> anyhow::Result<()> {
+    let mut secret = [0u8; COOKIE_SECRET_LEN];
+    rand_bytes(&mut secret)?;
+    let secret = Arc::new(secret);
+    let peer_index = peer_index();
+    // `SSL_OP_COOKIE_EXCHANGE` makes the handshake answer a cookieless ClientHello with a
+    // HelloVerifyRequest and demand the cookie back — the callbacks here compute and check it.
+    // These are the `SSL_CTX_set_cookie_*_cb` pair the handshake path uses; the "stateless" pair
+    // only serves the separate `SSL_stateless()` API and is never called in a normal handshake.
+    let secret_for_generate = Arc::clone(&secret);
+    builder.set_cookie_generate_cb(move |ssl, buf| {
+        let cookie = ssl
+            .ex_data(peer_index)
+            .map(|peer| cookie_of(&secret_for_generate, peer))
+            .unwrap_or([0u8; COOKIE_LEN]);
+        let n = cookie.len().min(buf.len());
+        buf[..n].copy_from_slice(&cookie[..n]);
+        Ok(n)
+    });
+    builder.set_cookie_verify_cb(move |ssl, cookie| {
+        // The peer's address is on the Ssl the handshake runs on, where `new_session` put it.
+        // OpenSSL has already checked the cookie's HMAC integrity; this binds it to the address.
+        match ssl.ex_data(peer_index) {
+            Some(peer) => {
+                let expected = cookie_of(&secret, peer);
+                cookie.len() == COOKIE_LEN && openssl::memcmp::eq(&expected, cookie)
+            }
+            None => false,
+        }
+    });
+    builder.set_options(SslOptions::COOKIE_EXCHANGE);
+    Ok(())
+}
+
+/// The Ssl ex-data slot an engine's wire peer is held under: one per process, read both by the
+/// cookie callbacks and by [`DtlsTerminator::new_session`], so they always agree.
+fn peer_index() -> Index<Ssl, SocketAddr> {
+    static PEER_INDEX: std::sync::OnceLock<Index<Ssl, SocketAddr>> = std::sync::OnceLock::new();
+    *PEER_INDEX.get_or_init(|| {
+        Ssl::new_ex_index::<SocketAddr>()
+            .expect("the process-global Ssl ex-data index for the wire peer is allocated once")
+    })
+}
+
+/// The cookie for `peer`: HMAC-SHA256(secret, address)[:16]. An address-shaped MAC, so a cookie is
+/// only valid for the wire address it was issued to. A mapped IPv6 address is hashed as the IPv4
+/// address it carries: the same client must get the same cookie whatever form the listener saw.
+fn cookie_of(secret: &[u8; COOKIE_SECRET_LEN], peer: &SocketAddr) -> [u8; COOKIE_LEN] {
+    let mut message = Vec::with_capacity(18);
+    match peer.ip() {
+        std::net::IpAddr::V4(v4) => message.extend_from_slice(&v4.octets()),
+        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => message.extend_from_slice(&v4.octets()),
+            None => message.extend_from_slice(&v6.octets()),
+        },
+    }
+    message.extend_from_slice(&peer.port().to_be_bytes());
+    let key = match PKey::<Private>::hmac(secret) {
+        Ok(key) => key,
+        Err(_) => return [0u8; COOKIE_LEN],
+    };
+    let mac = match Signer::new(openssl::hash::MessageDigest::sha256(), &key)
+        .and_then(|mut signer| signer.update(&message).map(|_| signer))
+        .and_then(|signer| signer.sign_to_vec())
+    {
+        Ok(mac) => mac,
+        Err(_) => return [0u8; COOKIE_LEN],
+    };
+    let mut cookie = [0u8; COOKIE_LEN];
+    cookie.copy_from_slice(&mac[..COOKIE_LEN]);
+    cookie
 }
 
 /// The decrypted payload, if the datagram carried one (an empty read is not an app datagram).
@@ -299,6 +416,17 @@ mod tests {
         let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::dtls()).unwrap();
         builder.set_certificate(&cert).unwrap();
         builder.set_private_key(&key).unwrap();
+        DtlsTerminator::with_context(builder.build().into_context())
+    }
+
+    /// A terminator whose context asks for stateless DTLS cookies — the shape `DtlsTerminator::new`
+    /// builds for a real port.
+    fn terminator_with_cookies() -> Arc<DtlsTerminator> {
+        let (cert, key) = self_signed();
+        let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::dtls()).unwrap();
+        builder.set_certificate(&cert).unwrap();
+        builder.set_private_key(&key).unwrap();
+        enable_stateless_cookies(&mut builder).unwrap();
         DtlsTerminator::with_context(builder.build().into_context())
     }
 
@@ -476,5 +604,119 @@ mod tests {
         std::thread::sleep(Duration::from_millis(15));
         server.sweep(Duration::from_millis(10));
         assert!(server.encrypt(peer, b"swept").is_empty());
+    }
+
+    #[test]
+    fn a_handshake_with_cookies_still_works_and_ends_at_the_same_engine() {
+        let server = terminator_with_cookies();
+        let peer = peer();
+        let mut client = Client::new(&client_context());
+        pump(&server, peer, &mut client);
+        assert!(
+            client.handshaken,
+            "the cookie round trip finished the handshake"
+        );
+
+        // The same engine answers application data after the cookie round trip.
+        let datagrams = server.encrypt(peer, b"after cookies");
+        assert!(!datagrams.is_empty());
+        for datagram in &datagrams {
+            client.stream.get_mut().push(datagram);
+        }
+        let mut buf = [0u8; MAX_RECORD];
+        let n = client.stream.ssl_read(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"after cookies");
+    }
+
+    #[test]
+    fn a_cookie_is_bound_to_the_peer_it_was_issued_for() {
+        // Two clients at two addresses: a cookie issued for one must not verify for the other.
+        // Driving that through real engines would need a spoofed round trip, so this checks the
+        // MAC the callbacks compute: the cookie of a peer differs from every other peer's.
+        let secret = [7u8; COOKIE_SECRET_LEN];
+        let a: SocketAddr = "192.0.2.1:44444".parse().unwrap();
+        let b: SocketAddr = "192.0.2.1:44445".parse().unwrap();
+        let c: SocketAddr = "192.0.2.2:44444".parse().unwrap();
+        assert_ne!(cookie_of(&secret, &a), cookie_of(&secret, &b));
+        assert_ne!(cookie_of(&secret, &a), cookie_of(&secret, &c));
+        assert_eq!(
+            cookie_of(&secret, &a),
+            cookie_of(&secret, &a),
+            "deterministic"
+        );
+        // The mapped form carries the IPv4 address, and so gets the IPv4 cookie.
+        let mapped: SocketAddr = "[::ffff:192.0.2.1]:44444".parse().unwrap();
+        assert_eq!(cookie_of(&secret, &a), cookie_of(&secret, &mapped));
+    }
+
+    #[test]
+    fn a_peer_over_the_engine_cap_gets_no_engine() {
+        let server = terminator();
+        // Fill the table to the cap with engines that never finish their handshake (so the sweep
+        // of real traffic would not have freed them).
+        let (cert, key) = self_signed();
+        let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::dtls()).unwrap();
+        builder.set_certificate(&cert).unwrap();
+        builder.set_private_key(&key).unwrap();
+        let ctx = builder.build().into_context();
+        for i in 0..MAX_ENGINES {
+            let peer: SocketAddr =
+                SocketAddr::from(([10, 0, 0, (i % 250) as u8 + 1], 40000 + (i % 20000) as u16));
+            // Two addresses can collide across i; a duplicate insert would replace, leaving the
+            // table one short — redo the last one until the table is exactly full.
+            if server.sessions.contains_key(&peer) {
+                continue;
+            }
+            let mut ssl = Ssl::new(&ctx).unwrap();
+            ssl.set_accept_state();
+            server.sessions.insert(
+                peer,
+                PeerSession {
+                    stream: SslStream::new(ssl, Channel::default()).unwrap(),
+                    handshaken: false,
+                    last_seen: Instant::now(),
+                },
+            );
+            if server.sessions.len() >= MAX_ENGINES {
+                break;
+            }
+        }
+        assert_eq!(server.sessions.len(), MAX_ENGINES);
+
+        // One more peer: refused, nothing created, nothing answered.
+        let extra: SocketAddr = "10.1.1.1:44444".parse().unwrap();
+        let out = server.decrypt(extra, b"any datagram");
+        assert!(out.payload.is_none());
+        assert!(out.to_peer.is_empty());
+        assert!(
+            !server.sessions.contains_key(&extra),
+            "no engine over the cap"
+        );
+        assert_eq!(server.sessions.len(), MAX_ENGINES);
+
+        // A peer already in the table is served as before (the cap is for new peers only): its
+        // engine takes the datagram and stays — nonsense bytes are discarded, the handshake only
+        // waits for a real ClientHello.
+        let held = *server.sessions.iter().next().unwrap().key();
+        let out = server.decrypt(held, b"garbage for the held engine");
+        assert!(out.payload.is_none());
+        assert!(out.to_peer.is_empty());
+        assert!(
+            server.sessions.contains_key(&held),
+            "the held engine was served, not refused for the cap"
+        );
+        assert_eq!(server.sessions.len(), MAX_ENGINES);
+
+        // With a slot freed, the refused peer is admitted.
+        server.sessions.remove(&held);
+        let out = server.decrypt(extra, b"the datagram again");
+        assert!(
+            out.to_peer.is_empty(),
+            "a fresh engine answers only the handshake"
+        );
+        assert!(
+            server.sessions.contains_key(&extra),
+            "a freed slot admits the peer again"
+        );
     }
 }

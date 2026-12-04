@@ -254,6 +254,26 @@ impl Counters {
 
 // ── The per-port spec ──────────────────────────────────────────────────────
 
+/// The state of one site that all the ports of its claim share: the session caps and the per-IP rate
+/// limiter are site-wide, so a range of ports does not multiply them.
+pub struct SiteShared {
+    pub sessions: Arc<SessionTable>,
+    pub rate_limit: Option<Arc<IpRateLimiter>>,
+}
+
+impl SiteShared {
+    pub fn new(cfg: &UdpConfig) -> Self {
+        let limits = Limits::new(cfg.max_connections, cfg.max_connections_per_ip);
+        Self {
+            sessions: SessionTable::new(limits),
+            rate_limit: cfg
+                .rate_limit_per_ip
+                .as_ref()
+                .map(|rl| Arc::new(IpRateLimiter::new(rl))),
+        }
+    }
+}
+
 /// Everything one listening port's loops need: the parsed config, the session table, the rate limiter and
 /// the counters. Built once, when the proxy is bound.
 pub struct PortSpec {
@@ -283,20 +303,30 @@ impl PortSpec {
         proxy_policy: Option<ProxyPolicy>,
         crypto: Option<Arc<dyn crate::crypto::PortCrypto>>,
     ) -> Self {
-        let limits = Limits::new(cfg.max_connections, cfg.max_connections_per_ip);
+        Self::with_shared(site, port, cfg, proxy_policy, crypto, &SiteShared::new(cfg))
+    }
+
+    /// Build a spec that shares the site's session table and rate limiter. A site that claims a range of
+    /// ports must keep its `maxConnections`, `maxConnectionsPerIp` and `rateLimitPerIp` site-wide: building
+    /// a fresh table and limiter per port would multiply every cap by the number of ports in the range.
+    pub fn with_shared(
+        site: usize,
+        port: u16,
+        cfg: &UdpConfig,
+        proxy_policy: Option<ProxyPolicy>,
+        crypto: Option<Arc<dyn crate::crypto::PortCrypto>>,
+        shared: &SiteShared,
+    ) -> Self {
         Self {
             port,
             site,
             targets: TargetSet::new(cfg),
             idle: cfg.idle_timeout(),
             responses_per_packet: cfg.responses_per_packet.unwrap_or(0),
-            rate_limit: cfg
-                .rate_limit_per_ip
-                .as_ref()
-                .map(|rl| Arc::new(IpRateLimiter::new(rl))),
+            rate_limit: shared.rate_limit.clone(),
             proxy_policy,
             crypto,
-            sessions: SessionTable::new(limits),
+            sessions: Arc::clone(&shared.sessions),
             counters: Counters::default(),
         }
     }
@@ -391,8 +421,61 @@ impl BackgroundService for UdpProxyService {
                 shutdown.clone(),
             )));
         }
+        joins.push(tokio::spawn(sweeper(
+            unique_sweepables(&self.ports),
+            shutdown.clone(),
+        )));
         for join in joins {
             let _ = join.await;
+        }
+    }
+}
+
+/// What the periodic sweep walks: every distinct rate limiter, and every DTLS terminator with the idle
+/// timeout of the site that built it.
+type Sweepables = (
+    Vec<Arc<IpRateLimiter>>,
+    Vec<(Arc<dyn crate::crypto::PortCrypto>, Option<Duration>)>,
+);
+
+/// The rate limiters and DTLS terminators of all the ports, one entry per distinct instance: the ports
+/// of a site share theirs, and sweeping them from every port's loop would walk the same tables once
+/// per port.
+fn unique_sweepables(ports: &[PortBinding]) -> Sweepables {
+    let mut rate_limits: Vec<Arc<IpRateLimiter>> = Vec::new();
+    let mut cryptos: Vec<(Arc<dyn crate::crypto::PortCrypto>, Option<Duration>)> = Vec::new();
+    for binding in ports {
+        if let Some(rate_limit) = &binding.spec.rate_limit {
+            if !rate_limits.iter().any(|r| Arc::ptr_eq(r, rate_limit)) {
+                rate_limits.push(Arc::clone(rate_limit));
+            }
+        }
+        if let Some(crypto) = &binding.spec.crypto {
+            if !cryptos.iter().any(|(c, _)| Arc::ptr_eq(c, crypto)) {
+                cryptos.push((Arc::clone(crypto), binding.spec.idle));
+            }
+        }
+    }
+    (rate_limits, cryptos)
+}
+
+/// The periodic sweep, one task for the whole service: stale rate-limit buckets and idle DTLS engines.
+async fn sweeper((rate_limits, cryptos): Sweepables, mut shutdown: ShutdownWatch) {
+    let mut tick = tokio::time::interval(RATE_LIMIT_SWEEP);
+    tick.tick().await; // the first tick completes at once; sweep on the schedule, not at start
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => break,
+            _ = tick.tick() => {
+                for rate_limit in &rate_limits {
+                    rate_limit.sweep();
+                }
+                for (crypto, idle) in &cryptos {
+                    // A dead peer's DTLS engine must not live forever: the site's idle timeout, or the
+                    // crypto default when the site never retires a quiet session.
+                    crypto.sweep(idle.unwrap_or(crate::crypto::DEFAULT_IDLE));
+                }
+            }
         }
     }
 }
@@ -401,21 +484,9 @@ impl BackgroundService for UdpProxyService {
 
 async fn listen_loop(listen: Arc<UdpSocket>, spec: Arc<PortSpec>, mut shutdown: ShutdownWatch) {
     let mut buf = vec![0u8; MAX_DATAGRAM];
-    let mut sweep = tokio::time::interval(RATE_LIMIT_SWEEP);
-    sweep.tick().await; // the first tick completes at once; sweep on the schedule, not at start
     loop {
         tokio::select! {
             _ = shutdown.changed() => break,
-            _ = sweep.tick() => {
-                if let Some(rate_limit) = &spec.rate_limit {
-                    rate_limit.sweep();
-                }
-                // A dead peer's DTLS engine must not live forever: the site's idle timeout, or the
-                // crypto default when the site never retires a quiet session.
-                if let Some(crypto) = &spec.crypto {
-                    crypto.sweep(spec.idle.unwrap_or(crate::crypto::DEFAULT_IDLE));
-                }
-            }
             r = listen.recv_from(&mut buf) => match r {
                 Ok((n, peer)) => {
                     spec.counters.received.fetch_add(1, Ordering::Relaxed);
@@ -505,17 +576,32 @@ async fn deliver(
 ) {
     // The per-client datagram limit comes before everything: a flood must not even reach the session table.
     if let Some(rate_limit) = &spec.rate_limit {
-        if !rate_limit.admit(client.ip()) {
-            spec.counters.rate_dropped.fetch_add(1, Ordering::Relaxed);
-            if let Some(n) = rate_limit.note_drop() {
-                tracing::warn!(
-                    port = spec.port,
-                    client = %client.ip(),
-                    dropped = n,
-                    "UDP proxy: datagrams dropped by rateLimitPerIp"
-                );
+        match rate_limit.admit(client.ip()) {
+            crate::ratelimit::Admit::Allowed => {}
+            crate::ratelimit::Admit::Limited => {
+                spec.counters.rate_dropped.fetch_add(1, Ordering::Relaxed);
+                if let Some(n) = rate_limit.note_drop() {
+                    tracing::warn!(
+                        port = spec.port,
+                        client = %client.ip(),
+                        dropped = n,
+                        "UDP proxy: datagrams dropped by rateLimitPerIp"
+                    );
+                }
+                return;
             }
-            return;
+            crate::ratelimit::Admit::TableFull => {
+                spec.counters.rate_dropped.fetch_add(1, Ordering::Relaxed);
+                if let Some(n) = rate_limit.note_table_full() {
+                    tracing::warn!(
+                        port = spec.port,
+                        buckets = crate::ratelimit::MAX_BUCKETS,
+                        dropped = n,
+                        "UDP proxy: the rate-limit table is full — unseen clients are dropped until the sweep"
+                    );
+                }
+                return;
+            }
         }
     }
     if let Some(handle) = spec.sessions.get(client) {

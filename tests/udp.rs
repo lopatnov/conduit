@@ -114,8 +114,12 @@ fn start_udp_site(upstream: &SocketAddr, extra: serde_json::Value) -> (common::T
     (server, udp_port)
 }
 
-/// A config with one `udp` site on a two-port range, both free in the test process.
-fn start_udp_range(upstream: &SocketAddr) -> (common::TestServer, [u16; 2]) {
+/// A config with one `udp` site on a two-port range, both free in the test process, with `extra`
+/// merged into the site's `udp` block.
+fn start_udp_range(
+    upstream: &SocketAddr,
+    extra: serde_json::Value,
+) -> (common::TestServer, [u16; 2]) {
     // Find two adjacent free ports (a free TCP port is almost always a free UDP port too; verify
     // both with a bind so the test never depends on "almost").
     let first = (0..50)
@@ -126,13 +130,19 @@ fn start_udp_range(upstream: &SocketAddr) -> (common::TestServer, [u16; 2]) {
         })
         .expect("two adjacent free UDP ports");
     let admin_port = common::free_port();
+    let mut udp = json!({
+        "targets": [format!("127.0.0.1:{}", upstream.port())],
+    });
+    if let Some(fields) = extra.as_object() {
+        for (key, value) in fields {
+            udp[key.as_str()] = value.clone();
+        }
+    }
     let config = json!({
         "global": { "admin": { "bind": format!("127.0.0.1:{admin_port}") } },
         "sites": [{
             "port": format!("{}-{}", first, first + 1),
-            "udp": {
-                "targets": [format!("127.0.0.1:{}", upstream.port())],
-            },
+            "udp": udp,
         }],
     });
     let server = common::TestServer::start_with_config(first, admin_port, config);
@@ -382,7 +392,7 @@ fn a_proxy_protocol_header_from_a_trusted_source_is_believed_and_others_are_drop
 #[test]
 fn a_port_range_relays_on_every_port() {
     let upstream = spawn_echo_upstream();
-    let (_server, ports) = start_udp_range(&upstream.addr);
+    let (_server, ports) = start_udp_range(&upstream.addr, json!({}));
     for port in ports {
         let socket = client_socket();
         let reply = roundtrip(&socket, port, b"range").expect("the range port is bound and relays");
@@ -392,6 +402,32 @@ fn a_port_range_relays_on_every_port() {
         upstream.received.load(Ordering::SeqCst),
         2,
         "each port's session reached the upstream"
+    );
+}
+
+#[test]
+fn the_session_cap_is_site_wide_across_a_port_range() {
+    // maxConnections is a cap of the site, not of each port: a session opened on the first port of
+    // the range consumes the whole budget, so a second client on the other port is refused.
+    let upstream = spawn_echo_upstream();
+    let (_server, ports) = start_udp_range(&upstream.addr, json!({ "maxConnections": 1 }));
+
+    let first = client_socket();
+    assert_eq!(
+        roundtrip(&first, ports[0], b"one").as_deref(),
+        Some(b"one".as_slice()),
+        "the site's first session is admitted"
+    );
+    let second = client_socket();
+    assert_eq!(
+        roundtrip(&second, ports[1], b"two"),
+        None,
+        "the second client is refused by the site-wide cap, on the other port"
+    );
+    assert_eq!(
+        upstream.received.load(Ordering::SeqCst),
+        1,
+        "the refused client's datagram never reached the upstream"
     );
 }
 

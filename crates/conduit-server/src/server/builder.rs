@@ -18,7 +18,7 @@ use conduit_runtime::proxy::service::{AppState, ConduitProxy};
 #[cfg(feature = "upload")]
 use conduit_runtime::upload::UploadService;
 #[cfg(feature = "udp")]
-use conduit_udp::proxy::{PortBinding, PortSpec, UdpProxyService};
+use conduit_udp::proxy::{PortBinding, PortSpec, SiteShared, UdpProxyService};
 #[cfg(feature = "udp")]
 use conduit_udp::proxy_protocol::ProxyPolicy;
 
@@ -449,16 +449,20 @@ fn register_udp_proxy_services(
         };
         #[cfg(not(feature = "udp-dtls"))]
         let crypto: Option<std::sync::Arc<dyn conduit_udp::crypto::PortCrypto>> = None;
+        // The session caps and the per-IP rate limit are site-wide: one shared table and limiter for every
+        // port of the claim, so a range of ports does not multiply them.
+        let shared = SiteShared::new(udp_cfg);
         for port in claim.ports() {
             let socket = std::net::UdpSocket::bind(("0.0.0.0", port)).map_err(|e| {
                 anyhow::anyhow!("failed to bind UDP port {port} for a udp site: {e}")
             })?;
-            let spec = Arc::new(PortSpec::new(
+            let spec = Arc::new(PortSpec::with_shared(
                 site_index,
                 port,
                 udp_cfg,
                 proxy_policy.clone(),
                 crypto.clone(),
+                &shared,
             ));
             bindings.push(PortBinding {
                 std_socket: socket,

@@ -19,6 +19,12 @@ use crate::throttle::Throttle;
 const BUCKET_TTL_FACTOR: u32 = 4;
 const BUCKET_TTL_MIN: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// The most buckets one site's limiter holds at once, the same ceiling the HTTP rate limiter applies
+/// (issue #305): every source address is a bucket, and a flood of forged sources must not grow this
+/// table without bound until the sweep. When the table is full, a datagram from a client that has no
+/// bucket yet is dropped — the same treatment as one over the limit.
+pub const MAX_BUCKETS: usize = 100_000;
+
 /// One client's bucket state.
 struct Bucket {
     tokens: f64,
@@ -34,6 +40,19 @@ pub struct IpRateLimiter {
     buckets: DashMap<IpAddr, Bucket>,
     /// Decides which drops are logged: one line per interval, so a flood does not become a flood of log lines.
     throttle: Throttle,
+    /// Decides which table-full refusals are logged.
+    full_throttle: Throttle,
+}
+
+/// Why a datagram was not admitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admit {
+    /// Under the limit.
+    Allowed,
+    /// The client's bucket is empty.
+    Limited,
+    /// The bucket table is at [`MAX_BUCKETS`] and this client has no bucket yet.
+    TableFull,
 }
 
 impl IpRateLimiter {
@@ -46,12 +65,23 @@ impl IpRateLimiter {
             ttl: (window * BUCKET_TTL_FACTOR).max(BUCKET_TTL_MIN),
             buckets: DashMap::new(),
             throttle: Throttle::default(),
+            full_throttle: Throttle::default(),
         }
     }
 
-    /// Spend one token for a datagram from `ip`; `false` when the client is over its limit.
-    pub fn admit(&self, ip: IpAddr) -> bool {
+    /// Spend one token for a datagram from `ip`; say why not when it is not admitted.
+    pub fn admit(&self, ip: IpAddr) -> Admit {
         let key = client_key(ip);
+        if !self.buckets.contains_key(&key) && self.buckets.len() >= MAX_BUCKETS {
+            if let Some(n) = self.full_throttle.note() {
+                tracing::warn!(
+                    buckets = MAX_BUCKETS,
+                    dropped = n,
+                    "UDP proxy: the per-IP rate-limit table is full — unseen clients are refused until the sweep"
+                );
+            }
+            return Admit::TableFull;
+        }
         let mut bucket = self.buckets.entry(key).or_insert(Bucket {
             tokens: self.capacity,
             last_touched: Instant::now(),
@@ -62,9 +92,9 @@ impl IpRateLimiter {
         bucket.last_touched = now;
         if bucket.tokens >= 1.0 {
             bucket.tokens -= 1.0;
-            true
+            Admit::Allowed
         } else {
-            false
+            Admit::Limited
         }
     }
 
@@ -87,6 +117,11 @@ impl IpRateLimiter {
     /// Count a dropped datagram; `Some(n)` when it is time to log (`n` drops since the last logged one).
     pub fn note_drop(&self) -> Option<u64> {
         self.throttle.note()
+    }
+
+    /// Count a refusal from a full table; `Some(n)` when it is time to log.
+    pub fn note_table_full(&self) -> Option<u64> {
+        self.full_throttle.note()
     }
 
     /// The configured sustained limit (tests and logs).
@@ -116,18 +151,27 @@ mod tests {
     fn the_burst_passes_and_the_sustained_rate_does_not() {
         let l = limiter(10, Some(5));
         for _ in 0..15 {
-            assert!(l.admit(ip("192.0.2.1")), "the first limit+burst pass");
+            assert!(
+                matches!(l.admit(ip("192.0.2.1")), Admit::Allowed),
+                "the first limit+burst pass"
+            );
         }
-        assert!(!l.admit(ip("192.0.2.1")), "then the bucket is empty");
+        assert!(
+            matches!(l.admit(ip("192.0.2.1")), Admit::Limited | Admit::TableFull),
+            "then the bucket is empty"
+        );
     }
 
     #[test]
     fn clients_are_independent_buckets() {
         let l = limiter(1, None);
-        assert!(l.admit(ip("192.0.2.1")));
-        assert!(!l.admit(ip("192.0.2.1")));
+        assert!(matches!(l.admit(ip("192.0.2.1")), Admit::Allowed));
+        assert!(matches!(
+            l.admit(ip("192.0.2.1")),
+            Admit::Limited | Admit::TableFull
+        ));
         assert!(
-            l.admit(ip("192.0.2.2")),
+            matches!(l.admit(ip("192.0.2.2")), Admit::Allowed),
             "another client has its own bucket"
         );
     }
@@ -135,28 +179,34 @@ mod tests {
     #[test]
     fn tokens_refill_with_the_window() {
         let l = limiter(2, None);
-        assert!(l.admit(ip("192.0.2.1")));
-        assert!(l.admit(ip("192.0.2.1")));
-        assert!(!l.admit(ip("192.0.2.1")));
+        assert!(matches!(l.admit(ip("192.0.2.1")), Admit::Allowed));
+        assert!(matches!(l.admit(ip("192.0.2.1")), Admit::Allowed));
+        assert!(matches!(
+            l.admit(ip("192.0.2.1")),
+            Admit::Limited | Admit::TableFull
+        ));
         std::thread::sleep(Duration::from_millis(600));
         // 2 tokens/s * 0.6s ≈ 1.2 tokens back.
-        assert!(l.admit(ip("192.0.2.1")));
-        assert!(!l.admit(ip("192.0.2.1")));
+        assert!(matches!(l.admit(ip("192.0.2.1")), Admit::Allowed));
+        assert!(matches!(
+            l.admit(ip("192.0.2.1")),
+            Admit::Limited | Admit::TableFull
+        ));
     }
 
     #[test]
     fn an_ipv6_client_is_one_bucket_per_64_and_mapped_as_ipv4() {
         let l = limiter(1, None);
-        assert!(l.admit(ip("2001:db8:1:2::1")));
+        assert!(matches!(l.admit(ip("2001:db8:1:2::1")), Admit::Allowed));
         assert!(
-            !l.admit(ip("2001:db8:1:2:ffff::9")),
+            !matches!(l.admit(ip("2001:db8:1:2:ffff::9")), Admit::Allowed),
             "a second address of the same /64 is the same client"
         );
-        assert!(l.admit(ip("2001:db8:1:3::1")));
+        assert!(matches!(l.admit(ip("2001:db8:1:3::1")), Admit::Allowed));
         let l = limiter(1, None);
-        assert!(l.admit(ip("192.0.2.7")));
+        assert!(matches!(l.admit(ip("192.0.2.7")), Admit::Allowed));
         assert!(
-            !l.admit(ip("::ffff:192.0.2.7")),
+            !matches!(l.admit(ip("::ffff:192.0.2.7")), Admit::Allowed),
             "the IPv4-mapped form is the same client"
         );
     }
@@ -168,15 +218,15 @@ mod tests {
             window_secs: Some(1),
             burst: None,
         });
-        assert!(l.admit(ip("192.0.2.1")));
-        assert!(l.admit(ip("192.0.2.2")));
+        assert!(matches!(l.admit(ip("192.0.2.1")), Admit::Allowed));
+        assert!(matches!(l.admit(ip("192.0.2.2")), Admit::Allowed));
         l.sweep();
         assert_eq!(l.len(), 2);
         // The TTL is at least a minute; nothing expires within the test, so force it by hand.
         l.buckets.retain(|_, _| false);
         assert!(l.is_empty());
         assert!(
-            l.admit(ip("192.0.2.1")),
+            matches!(l.admit(ip("192.0.2.1")), Admit::Allowed),
             "a swept client starts with a full bucket again"
         );
     }
