@@ -108,7 +108,6 @@ fn tcp_claims(config: &AppConfig) -> Vec<(SitePort, usize)> {
 
 /// The ports a `udp` site claims — its whole range, or its one port (80 when it names none), as the
 /// builder binds it.
-#[cfg(feature = "udp")]
 pub(super) fn udp_claim(site: &SiteConfig) -> SitePort {
     site.port.unwrap_or_else(|| SitePort::single(80))
 }
@@ -184,19 +183,15 @@ pub(super) fn validate_no_duplicate_host_port(
     // sockets would really collide on the bind.
     let mut tcp_claims: Vec<(SitePort, usize)> = Vec::new();
     let mut seen: BTreeMap<(String, u16), usize> = BTreeMap::new();
-    #[cfg(feature = "udp")]
     let mut udp_claims: Vec<(SitePort, usize)> = Vec::new();
 
     for (i, site) in config.sites.iter().enumerate() {
         if site.tcp.is_some() {
             check_tcp_site_port_conflicts(i, tcp_claim(site), &tcp_claims, &seen, errors);
             tcp_claims.push((tcp_claim(site), i));
-        } else if cfg!(feature = "udp") && site.udp.is_some() {
-            #[cfg(feature = "udp")]
-            {
-                check_udp_site_port_conflicts(i, udp_claim(site), &udp_claims, errors);
-                udp_claims.push((udp_claim(site), i));
-            }
+        } else if site.udp.is_some() {
+            check_udp_site_port_conflicts(i, udp_claim(site), &udp_claims, errors);
+            udp_claims.push((udp_claim(site), i));
         } else {
             check_http_site_port_conflicts(
                 i,
@@ -212,7 +207,6 @@ pub(super) fn validate_no_duplicate_host_port(
 
 /// A `udp` site's UDP socket collides only with another `udp` site's: refuse overlapping claims
 /// (a range against a range or a single port) at validation, as the bind would at start-up.
-#[cfg(feature = "udp")]
 fn check_udp_site_port_conflicts(
     i: usize,
     claim: SitePort,
