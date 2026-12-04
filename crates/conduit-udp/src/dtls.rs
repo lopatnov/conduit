@@ -15,6 +15,7 @@
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -66,6 +67,10 @@ pub struct DtlsTerminator {
     sessions: DashMap<SocketAddr, PeerSession>,
     /// The identity source for [`PeerSession::id`].
     next_id: std::sync::atomic::AtomicU64,
+    /// How many live engines have not finished their handshake — the number the admission cap reads.
+    /// Maintained at insertion, handshake completion and removal: rescanning the table per new peer
+    /// would put a full walk on every datagram of a flood, the exact moment the cap must be cheap.
+    unhandshaken: std::sync::atomic::AtomicU64,
     /// Decides which engine errors are worth a log line (a client can cause them at will).
     throttle: Throttle,
     /// Decides which "the engine table is full" drops are worth a log line.
@@ -92,6 +97,7 @@ impl DtlsTerminator {
             ctx: self.ctx.clone(),
             sessions: DashMap::new(),
             next_id: std::sync::atomic::AtomicU64::new(0),
+            unhandshaken: std::sync::atomic::AtomicU64::new(0),
             throttle: Throttle::default(),
             full_throttle: Throttle::default(),
         }
@@ -131,6 +137,7 @@ impl DtlsTerminator {
             ctx,
             sessions: DashMap::new(),
             next_id: std::sync::atomic::AtomicU64::new(0),
+            unhandshaken: std::sync::atomic::AtomicU64::new(0),
             throttle: Throttle::default(),
             full_throttle: Throttle::default(),
         })
@@ -180,7 +187,10 @@ impl PortCrypto for DtlsTerminator {
         let mut session = match self.sessions.entry(peer) {
             Entry::Occupied(e) => e.into_ref(),
             Entry::Vacant(e) => match self.new_session(peer) {
-                Some(s) => e.insert(s),
+                Some(s) => {
+                    self.unhandshaken.fetch_add(1, Ordering::Relaxed);
+                    e.insert(s)
+                }
                 None => return Decrypted::empty(),
             },
         };
@@ -191,7 +201,10 @@ impl PortCrypto for DtlsTerminator {
         // input ends it (the peer's next datagram continues it).
         while !session.handshaken {
             match session.stream.do_handshake() {
-                Ok(()) => session.handshaken = true,
+                Ok(()) => {
+                    session.handshaken = true;
+                    self.one_less_unhandshaken();
+                }
                 Err(e) if e.code() == ErrorCode::WANT_READ || e.code() == ErrorCode::WANT_WRITE => {
                     return Decrypted {
                         records: Vec::new(),
@@ -208,8 +221,11 @@ impl PortCrypto for DtlsTerminator {
                     let id = session.id;
                     drop(session);
                     // Only this engine: a concurrent ClientHello for the same address may already
-                    // have installed its replacement.
-                    self.sessions.remove_if(&peer, |_, s| s.id == id);
+                    // have installed its replacement. The count follows the removal, not the intent:
+                    // when the idle sweep removed this engine first, it has already been counted.
+                    if self.sessions.remove_if(&peer, |_, s| s.id == id).is_some() {
+                        self.one_less_unhandshaken();
+                    }
                     return Decrypted {
                         records: Vec::new(),
                         to_peer,
@@ -294,6 +310,7 @@ impl PortCrypto for DtlsTerminator {
         // flood of forged first flights cannot pin the table.
         let handshaken_cutoff = idle.and_then(|d| now.checked_sub(d));
         let unhandshaken_cutoff = now.checked_sub(UNHANDSHAKEN_IDLE);
+        let mut dropped_unhandshaken = 0u64;
         self.sessions.retain(|_, s| {
             let cutoff = if s.handshaken {
                 match handshaken_cutoff {
@@ -306,8 +323,17 @@ impl PortCrypto for DtlsTerminator {
                     None => return true,
                 }
             };
-            s.last_seen > cutoff
+            let keep = s.last_seen > cutoff;
+            if !keep && !s.handshaken {
+                dropped_unhandshaken += 1;
+            }
+            keep
         });
+        if dropped_unhandshaken > 0 {
+            for _ in 0..dropped_unhandshaken {
+                self.one_less_unhandshaken();
+            }
+        }
     }
 }
 
@@ -315,7 +341,24 @@ impl DtlsTerminator {
     /// How many engines have not finished their handshake (the cap check reads this before it
     /// allocates; the walk is bounded by [`MAX_ENGINES`]).
     fn unhandshaken(&self) -> usize {
-        self.sessions.iter().filter(|s| !s.handshaken).count()
+        self.unhandshaken.load(Ordering::Relaxed) as usize
+    }
+
+    /// One fewer unhandshaken engine: its handshake finished, or it was dropped. The guarded loop
+    /// keeps a miscount from wrapping the cap's view into a permanent "table full".
+    fn one_less_unhandshaken(&self) {
+        let mut seen = self.unhandshaken.load(Ordering::Relaxed);
+        while seen > 0 {
+            match self.unhandshaken.compare_exchange_weak(
+                seen,
+                seen - 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(now) => seen = now,
+            }
+        }
     }
 }
 
@@ -768,6 +811,9 @@ mod tests {
                     id: 0,
                 },
             );
+            // The seeding bypasses decrypt's insert path, so it maintains the admission count itself,
+            // the way a real insertion does.
+            server.unhandshaken.fetch_add(1, Ordering::Relaxed);
             if server.unhandshaken() >= MAX_UNHANDSHAKEN {
                 break;
             }
@@ -789,6 +835,7 @@ mod tests {
         // new peer is admitted even though the table still holds the cap's worth of engines.
         let held = *server.sessions.iter().next().unwrap().key();
         server.sessions.get_mut(&held).unwrap().handshaken = true;
+        server.one_less_unhandshaken(); // the flip bypasses decrypt, so the count follows by hand
         let out = server.decrypt(extra, b"any datagram");
         assert!(
             server.sessions.contains_key(&extra),

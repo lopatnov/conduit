@@ -697,6 +697,52 @@ mod tests {
         .is_empty());
     }
 
+    /// A site with both a `tcp` and a `udp` block claims its port for two transports, and each of the
+    /// two services takes the PROXY hook when it is built at start-up: both keys are tracked, so folding
+    /// a single-transport site into a combined one (or the other way) is cold even with the identical
+    /// policy — the transport that appeared or vanished gains or loses the header requirement.
+    #[test]
+    fn a_combined_site_tracks_both_transports_proxy_protocol() {
+        let pp = r#","proxyProtocol":{"trustedSources":["10.0.0.0/8"]}"#;
+        let udp_only = |extra: &str| {
+            cfg(&format!(
+                r#"{{"sites":[{{"port":5353,"udp":{{"targets":["dns:53"]}}{extra}}},{{"port":8080}}]}}"#
+            ))
+        };
+        let combined = |extra: &str| {
+            cfg(&format!(
+                r#"{{"sites":[{{"port":5353,"tcp":{{"targets":["dns-tcp:53"]}},"udp":{{"targets":["dns:53"]}}{extra}}},{{"port":8080}}]}}"#
+            ))
+        };
+        // The same policy, but the port gained a whole tcp service (folded in) whose hook must be
+        // tracked, so the move reports both the service and the proxy-protocol key.
+        let cold = detect_cold_changes_in(&udp_only(pp), &combined(pp), None);
+        assert_eq!(
+            cold,
+            vec![
+                "sites[port 5353].tcp".to_string(),
+                "sites[port 5353].proxyProtocol".to_string()
+            ]
+        );
+        assert_eq!(
+            detect_cold_changes_in(&combined(pp), &udp_only(pp), None),
+            cold
+        );
+
+        // Inside a combined site, a policy change reports under both transports' keys.
+        let changed = |src: &str| {
+            cfg(&format!(
+                r#"{{"sites":[{{"port":5353,"tcp":{{"targets":["dns-tcp:53"]}},"udp":{{"targets":["dns:53"]}},"proxyProtocol":{{"trustedSources":["{src}"]}}}},{{"port":8080}}]}}"#
+            ))
+        };
+        let cold = detect_cold_changes_in(&changed("10.0.0.0/8"), &changed("192.0.2.1"), None);
+        assert!(
+            cold.contains(&"sites[port 5353].proxyProtocol".to_string())
+                && cold.contains(&"sites[udp port 5353].proxyProtocol".to_string()),
+            "{cold:?}"
+        );
+    }
+
     // the environment is part of the address: the same file with a different environment value is not a change of
     // the file, and a file address wins over the environment
     #[test]

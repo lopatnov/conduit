@@ -223,8 +223,16 @@ pub(super) fn proxy_protocol_by_port(
                 crate::config::schema::SitePort::single(if site.tls.is_some() { 443 } else { 80 })
             });
             let udp = site.udp.is_some();
+            let tcp = site.tcp.is_some();
             for p in claim.ports() {
                 out.entry((udp, p)).or_insert(pp);
+                // A combined site claims the port for both transports, and each service — the udp one
+                // and the tcp one — takes the hook when it is built at start-up: track them under their
+                // own keys, or folding two single-transport sites into one combined site with the same
+                // policy would look identical to the running services and skip the cold report.
+                if tcp && udp {
+                    out.entry((false, p)).or_insert(pp);
+                }
             }
         }
     }

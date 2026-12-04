@@ -94,7 +94,10 @@ pub(crate) async fn relay(
 ) {
     // Connect to the pinned target; on a refusal, try the remaining targets once each — the rule the
     // forward path applies to a failed send — and pin the session to the first that takes over. Only
-    // when every target fails is the queued datagram dropped and the session removed.
+    // when every target fails is the queued datagram dropped and the session removed. The tried set
+    // lives across the iterations: rebuilt per attempt it would forget the earlier failures and a
+    // site whose every target is down would spin between them forever, holding its session slot.
+    let mut tried = vec![false; spec.targets.len()];
     let mut upstream = loop {
         match connect_upstream(&target_addr).await {
             Ok(s) => break s,
@@ -107,7 +110,6 @@ pub(crate) async fn relay(
                     "UDP proxy: the pinned target does not resolve or connect — trying the remaining targets"
                 );
                 spec.targets.mark_down(target_idx);
-                let mut tried = vec![false; spec.targets.len()];
                 tried[target_idx] = true;
                 match spec.targets.pick_untried(&tried, Some(spec.port)) {
                     Some((next, addr)) => {
@@ -697,6 +699,77 @@ mod tests {
         let _ = client;
     }
 
+    /// Every target failing at pin time ends the session — the remaining ones are tried once each and,
+    /// when none takes over, the session is removed and the relay task exits. A `tried` set rebuilt per
+    /// attempt would forget the earlier failures and spin between two dead targets forever, holding the
+    /// session slot and the permit (the spin is why this test bounds the wait at all).
+    #[tokio::test]
+    async fn every_target_failing_at_pin_time_ends_the_session() {
+        let listen = std::sync::Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client_addr = client.local_addr().unwrap();
+        // Both targets are reserved names that never resolve (RFC 6761).
+        let cfg = UdpConfig {
+            targets: vec![
+                "conduit-does-not-resolve.invalid:53".to_owned(),
+                "conduit-does-not-resolve-either.invalid:53".to_owned(),
+            ],
+            ..UdpConfig::default()
+        };
+        let spec = Arc::new(PortSpec::new(
+            0,
+            listen.local_addr().unwrap().port(),
+            &cfg,
+            None,
+            None,
+        ));
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let new = spec
+            .sessions
+            .get_or_create(
+                client_addr,
+                "conduit-does-not-resolve.invalid:53".to_owned(),
+            )
+            .unwrap()
+            .1
+            .unwrap();
+        tokio::spawn(relay(
+            Arc::clone(&listen),
+            Arc::clone(&spec),
+            client_addr,
+            Downlink::Plain { wire: client_addr },
+            new.rx,
+            new.permit,
+            new.state,
+            0,
+            "conduit-does-not-resolve.invalid:53".to_owned(),
+            shutdown_rx,
+        ));
+
+        new.tx
+            .send(b"nobody will take this".to_vec())
+            .await
+            .unwrap();
+        // 20s, not less: a slow resolver (a CI box waiting out its DNS timeouts) delays each of the two
+        // failing lookups; the loop itself ends on the second failure.
+        tokio::time::timeout(Duration::from_secs(20), new.tx.closed())
+            .await
+            .expect("the session ends when every target fails at pin time");
+        assert!(
+            spec.sessions.get(client_addr).is_none(),
+            "the ended session freed its slot"
+        );
+        assert_eq!(
+            spec.counters.rehomes.load(Ordering::Relaxed),
+            1,
+            "the one move to the remaining target counted, and the loop stopped there"
+        );
+        // The relay has already returned and dropped its shutdown receiver, so the channel is closed:
+        // the flag is best-effort here (its absence ends nothing that is still running).
+        let _ = shutdown_tx.send(true);
+        let _ = client;
+    }
+
     /// An upstream refusal — the ICMP of a datagram already sent — marks the target down and re-homes the
     /// session onto the next one; the datagram that drew the refusal is retried there, so it still arrives.
     /// The kernel reports the pending ICMP on the socket's next syscall: on Linux tokio's `readable()` does
@@ -709,10 +782,16 @@ mod tests {
         let upstream = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let client_addr = client.local_addr().unwrap();
-        // Port 9 on localhost is a sink nobody listens to here: sending to it draws an ICMP refusal.
+        // A UDP port nothing listens on: one is taken here and released, so the test does not depend
+        // on a well-known port (something may listen on the discard port) and never on a busy one.
+        let refused_addr = {
+            let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            socket.local_addr().unwrap()
+        };
+        let refused_target = format!("127.0.0.1:{}", refused_addr.port());
         let cfg = UdpConfig {
             targets: vec![
-                "127.0.0.1:9".to_owned(),
+                refused_target.clone(),
                 upstream.local_addr().unwrap().to_string(),
             ],
             ..UdpConfig::default()
@@ -727,7 +806,7 @@ mod tests {
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let new = spec
             .sessions
-            .get_or_create(client_addr, "127.0.0.1:9".to_owned())
+            .get_or_create(client_addr, refused_target.clone())
             .unwrap()
             .1
             .unwrap();
@@ -740,7 +819,7 @@ mod tests {
             new.permit,
             new.state,
             0,
-            "127.0.0.1:9".to_owned(),
+            refused_target,
             shutdown_rx,
         ));
 
