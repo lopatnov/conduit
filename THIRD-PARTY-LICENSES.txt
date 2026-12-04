@@ -414,7 +414,7 @@ serde_yaml 0.9.34+deprecated  [MIT OR Apache-2.0]  https://github.com/dtolnay/se
 sfv 0.10.4  [MIT/Apache-2.0]  https://github.com/undef1nd/sfv
 sha1_smol 1.0.1  [BSD-3-Clause]  https://github.com/mitsuhiko/sha1-smol
 sha2 0.10.9  [MIT OR Apache-2.0]  https://github.com/RustCrypto/hashes
-sha2 0.11.2  [MIT OR Apache-2.0]  https://github.com/RustCrypto/hashes
+sha2 0.11.3  [MIT OR Apache-2.0]  https://github.com/RustCrypto/hashes
 sharded-slab 0.1.7  [MIT]  https://github.com/hawkw/sharded-slab
 shell-words 1.1.1  [MIT/Apache-2.0]  https://github.com/tmiasko/shell-words
 signal-hook-registry 1.4.8  [MIT OR Apache-2.0]  https://github.com/vorner/signal-hook
@@ -3872,7 +3872,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-Applies to: blake2 0.10.6, block-buffer 0.10.4, block-buffer 0.12.1, chacha20 0.10.2, const-oid 0.10.2, cpufeatures 0.2.17, cpufeatures 0.3.1, crypto-common 0.1.6, crypto-common 0.2.2, digest 0.10.7, digest 0.11.3, hmac 0.13.0, hybrid-array 0.4.15, sha2 0.10.9, sha2 0.11.2, signature 3.0.0
+Applies to: blake2 0.10.6, block-buffer 0.10.4, block-buffer 0.12.1, chacha20 0.10.2, const-oid 0.10.2, cpufeatures 0.2.17, cpufeatures 0.3.1, crypto-common 0.1.6, crypto-common 0.2.2, digest 0.10.7, digest 0.11.3, hmac 0.13.0, hybrid-array 0.4.15, sha2 0.10.9, sha2 0.11.3, signature 3.0.0
 Files: LICENSE-APACHE
 ==============================================================================
 
@@ -14339,7 +14339,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-Applies to: sha2 0.11.2
+Applies to: sha2 0.11.3
 Files: LICENSE-MIT
 ==============================================================================
 
