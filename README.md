@@ -16,7 +16,7 @@ changes without dropping connections. It runs from a config file, from a Docker 
 Kubernetes, where every `ConduitSite` resource becomes a site and changes apply on their own.
 
 <p align="center">
-  <img src="docs/img/hero.svg" alt="Clients reach Conduit over HTTP/1.1, HTTP/2, WebSocket or TCP. Inside Conduit, listeners feed an ordered chain of guards and a router that picks a handler: reverse proxy, TCP proxy, static files or upload. Handlers use your services and files on disk. Configuration comes from a YAML or JSON file or from Kubernetes ConduitSite resources. Redis and an identity provider are optional." width="900">
+  <img src="docs/img/hero.svg" alt="Clients reach Conduit over HTTP/1.1, HTTP/2, WebSocket, raw TCP or UDP datagrams. Inside Conduit, listeners feed an ordered chain of guards and a router that picks a handler: reverse proxy, TCP or UDP proxy, static files or upload. Handlers use your services and files on disk. Configuration comes from a YAML or JSON file or from Kubernetes ConduitSite resources. Redis and an identity provider are optional." width="900">
 </p>
 
 ```bash
@@ -81,7 +81,7 @@ curl http://localhost:8080/__health__
 ## What Conduit does
 
 <p align="center">
-  <img src="docs/img/feature-map.svg" alt="Sixteen feature groups: routing; proxy and balancing; resilience; caching; static files; TCP and uploads; response shaping; TLS; authentication; traffic control; scripting; observability; operations; developer tools; packaging; Kubernetes. Items marked with an asterisk need an optional build feature." width="900">
+  <img src="docs/img/feature-map.svg" alt="Sixteen feature groups: routing; proxy and balancing; resilience; caching; static files; TCP, UDP and uploads; response shaping; TLS; authentication; traffic control; scripting; observability; operations; developer tools; packaging; Kubernetes. Items marked with an asterisk need an optional build feature." width="900">
 </p>
 
 Where each group is documented in detail:
@@ -93,7 +93,7 @@ Where each group is documented in detail:
 | Resilience | [Health checks](docs/configuration.md#health-checks) · [Circuit breaker](docs/configuration.md#circuit-breaker) · [Retry](docs/configuration.md#retry) · [Outlier detection](docs/configuration.md#outlier-detection) |
 | Caching | [Proxy cache](docs/configuration.md#proxy-cache) |
 | Static files | [Static files](docs/configuration.md#static-files) · [Fallback](docs/configuration.md#fallback) |
-| TCP and uploads | [TCP proxy](docs/configuration.md#tcp-proxy) · [Protocol guide](docs/protocols.md) (SSE, WebSocket, gRPC, HLS, MQTT, PostgreSQL …) · [Upload](docs/configuration.md#upload) |
+| TCP, UDP and uploads | [TCP proxy](docs/configuration.md#tcp-proxy) · [UDP proxy](docs/configuration.md#udp-proxy) · [Protocol guide](docs/protocols.md) (SSE, WebSocket, gRPC, HLS, MQTT, PostgreSQL, DNS, HTTP/3 …) · [Upload](docs/configuration.md#upload) |
 | Response shaping | [Compression](docs/configuration.md#compression) · [Security headers](docs/configuration.md#security-headers) · [CORS](docs/configuration.md#cors) · [Error masking](docs/configuration.md#error-masking) · [Response transform](docs/configuration.md#request--response-transform) |
 | TLS | [TLS / HTTPS](docs/configuration.md#tls--https) · [mTLS](docs/configuration.md#mtls--client-certificate-authentication) · [HTTP/2](docs/configuration.md#http2) |
 | Authentication | [Basic](docs/configuration.md#basic-auth) · [API key](docs/configuration.md#api-key) · [JWT](docs/configuration.md#jwt-auth) · [Forward auth](docs/configuration.md#forward-auth) · [Consumers](docs/configuration.md#consumers) |
@@ -472,7 +472,7 @@ Each archive holds one file, named like the archive without `.tar.gz` or `.zip`.
 
 | Build        | File                                      | What it is                                                           |
 | ------------ | ----------------------------------------- | -------------------------------------------------------------------- |
-| **full**     | `conduit-<target>.tar.gz`                 | every optional feature (scripting, WebAssembly, TCP, uploads, …)     |
+| **full**     | `conduit-<target>.tar.gz`                 | every optional feature (scripting, WebAssembly, TCP, UDP, uploads, …) |
 | **standard** | `conduit-<target>-standard.tar.gz`        | the default build plus JWT, consumers, forward auth, caching and ACME |
 | **gateway**  | `conduit-<target>-gateway.tar.gz`         | an API gateway: the standard stack without static files and live reload |
 | **static**   | `conduit-<target>-static.tar.gz`          | a static file server that does not proxy                             |
@@ -574,7 +574,7 @@ The images are multi-architecture (`linux/amd64` and `linux/arm64`; Docker picks
 ## Choose your build
 
 <p align="center">
-  <img src="docs/img/build-profiles.svg" alt="Four build layers, each including the ones below it. Always on: routing, TLS, filters, basic auth, metrics and the Admin API. Default adds reverse proxy, static files, compression and browser live reload. Standard adds JWT, consumers, forward auth, caching and ACME. Full adds scripting, WebAssembly, TCP proxy, upload, Redis, disk cache, fault injection, OpenTelemetry and Kubernetes." width="900">
+  <img src="docs/img/build-profiles.svg" alt="Four build layers, each including the ones below it. Always on: routing, TLS, filters, basic auth, metrics and the Admin API. Default adds reverse proxy, static files, compression and browser live reload. Standard adds JWT, consumers, forward auth, caching and ACME. Full adds scripting, WebAssembly, TCP and UDP proxy, upload, Redis, disk cache, fault injection, OpenTelemetry and Kubernetes." width="900">
 </p>
 
 | You install with                    | You get                                            |
@@ -609,6 +609,8 @@ config cannot be loaded.
 | `wasm`            | WebAssembly plugin middleware (`type: "wasm"`) through Wasmtime            |
 | `ext-proc`        | External processor over gRPC (`type: "ext_proc"`, Envoy's ext_proc protocol) |
 | `tcp`             | Raw TCP proxy mode (`type: "tcp"` site)                                    |
+| `udp`             | UDP datagram proxy (`udp:` site)                                           |
+| `udp-dtls`        | DTLS termination on a `udp:` site (implies `udp`, OpenSSL)                 |
 | `upload`          | Multipart file upload handler (`upload:` site config)                      |
 | `redis`           | Redis-backed rate limiting and caching                                     |
 | `cache`           | Response caching (`proxy.*.cache`); implies `proxy`                        |
@@ -793,8 +795,9 @@ proxy fairly.
 - **Scripts and plugins fail open.** If a Rhai script or a WASM plugin cannot be loaded or errors
   at run time, the problem is logged and the request continues. Do not rely on a script or plugin
   as your only access check.
-- **The PROXY protocol** is read on plain HTTP, TLS and `tcp` sites and written to `tcp` upstreams only; writing it to an
-  HTTP upstream is not supported (see [PROXY protocol](docs/configuration.md#proxy-protocol)).
+- **The PROXY protocol** is read on plain HTTP, TLS, `tcp` and `udp` sites — on `udp` it is v2 only, one header in front
+  of each datagram — and written to `tcp` upstreams only; writing it to an HTTP upstream is not supported (see
+  [PROXY protocol](docs/configuration.md#proxy-protocol)).
 
 ## Editor integration (JSON Schema)
 
