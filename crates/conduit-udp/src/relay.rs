@@ -188,9 +188,24 @@ pub(crate) async fn relay(
                                         if outstanding == 0 {
                                             // The expected answers are in: end the session early (nginx
                                             // `proxy_responses`), so the upstream socket is not held for
-                                            // the idle timeout after a finished exchange.
+                                            // the idle timeout after a finished exchange. A datagram may
+                                            // still be queued behind the request this answer belongs to —
+                                            // a client that pipelined A and B faster than A's answer
+                                            // arrived — so admission is closed first (the table entry
+                                            // removed, ingress can no longer queue here) and everything
+                                            // already accepted is relayed; its answers retire the
+                                            // session in turn.
                                             spec.sessions.remove(client);
-                                            return;
+                                            while let Ok(datagram) = rx.try_recv() {
+                                                state.touch(epoch);
+                                                forward(&spec, &mut upstream, &state, client, &datagram, &mut outstanding, &mut target_idx).await;
+                                            }
+                                            if outstanding == 0 {
+                                                return;
+                                            }
+                                            // Answers of the datagrams just forwarded are still owed:
+                                            // the readable branch relays them and retires the session
+                                            // when the count settles again.
                                         }
                                     }
                                     // An upstream datagram nobody asked for is dropped: with

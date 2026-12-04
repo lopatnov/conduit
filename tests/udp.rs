@@ -197,7 +197,9 @@ fn the_idle_timeout_retires_the_session_and_the_next_datagram_repins() {
     let first = upstream.peers.lock().unwrap()[0];
 
     // Past the idle timeout the relay task is gone; the next datagram is a new session on a new
-    // ephemeral upstream port. One retry loop: the timeout is second-granular.
+    // ephemeral upstream port. The same client socket is reused, so a new upstream port is proof
+    // of the retirement: a session that survived would keep answering from the first one. One
+    // retry loop: the timeout is second-granular.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         assert!(
@@ -205,7 +207,6 @@ fn the_idle_timeout_retires_the_session_and_the_next_datagram_repins() {
             "the session did not retire after the idle timeout"
         );
         std::thread::sleep(Duration::from_millis(1200));
-        let socket = client_socket();
         if roundtrip(&socket, udp_port, b"two").is_some() {
             break;
         }
