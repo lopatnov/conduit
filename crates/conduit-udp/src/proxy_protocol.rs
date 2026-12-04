@@ -74,11 +74,16 @@ pub fn parse_datagram(buf: &[u8], max: usize) -> Result<ParsedDatagram<'_>, Erro
         Header::Local
     } else {
         // PROXY. Over a datagram listener only a datagram (or unspecified) transport makes sense; a stream
-        // header is the load balancer misconfiguring its UDP farm.
+        // header is the load balancer misconfiguring its UDP farm. The transport values above DGRAM are
+        // reserved: the spec requires the receiver to reject them (a receiver that ignores them would
+        // mis-parse whatever a future spec puts in the address block).
         if protocol == 1 {
             return Err(Error::Invalid(
                 "v2 header is for a stream transport, not a datagram",
             ));
+        }
+        if protocol > 2 {
+            return Err(Error::Invalid("v2 header uses a reserved transport value"));
         }
         match family {
             // UNSPEC: the receiver ignores whatever the block holds and uses the address of the socket.

@@ -12,12 +12,14 @@ use std::time::Duration;
 /// engine must not live forever. The site's `idleTimeoutSecs` is used when it is set.
 pub const DEFAULT_IDLE: Duration = Duration::from_secs(60);
 
-/// What one datagram from the wire decrypts to: the application payload it carried (a handshake or
+/// What one datagram from the wire decrypts to: the application records it carried (a handshake or
 /// control datagram carries none) and the datagrams to write back to the same peer (the next handshake
 /// flight, an alert, a cookie or an ack).
 pub struct Decrypted {
-    /// The application payload of the datagram, if it carried one.
-    pub payload: Option<Vec<u8>>,
+    /// The application records of the datagram, each as it was sealed — one record per entry, never
+    /// joined. A datagram that carries records A and B must reach the upstream as two datagrams: the
+    /// framed protocol behind the proxy reads one message per datagram.
+    pub records: Vec<Vec<u8>>,
     /// Datagrams to write back to the peer, in order.
     pub to_peer: Vec<Vec<u8>>,
 }
@@ -26,7 +28,7 @@ impl Decrypted {
     /// A datagram that changed nothing and carries nothing.
     pub fn empty() -> Self {
         Self {
-            payload: None,
+            records: Vec::new(),
             to_peer: Vec::new(),
         }
     }
@@ -42,9 +44,12 @@ pub trait PortCrypto: Send + Sync {
     /// dropped, at-most-once.
     fn encrypt(&self, peer: SocketAddr, payload: &[u8]) -> Vec<Vec<u8>>;
 
-    /// Drop the state of peers that have been quiet past `idle` — a dead peer's engine must not live
-    /// forever, and a swept peer simply renegotiates on its next datagram.
-    fn sweep(&self, idle: Duration);
+    /// Drop the state of peers that have gone quiet — a dead peer's engine must not live forever, and
+    /// a swept peer simply renegotiates on its next datagram. `idle` is the site's `idleTimeoutSecs`;
+    /// `None` (`0` = never) keeps a handshaken peer's state indefinitely, but engines that never
+    /// finished their handshake are still dropped after a short grace: they are half-open addresses,
+    /// not sessions, and a flood of forged first flights must not pin them.
+    fn sweep(&self, idle: Option<Duration>);
 }
 
 #[cfg(test)]
@@ -62,7 +67,7 @@ mod tests {
     impl PortCrypto for Seal {
         fn decrypt(&self, _peer: SocketAddr, datagram: &[u8]) -> Decrypted {
             Decrypted {
-                payload: Some(datagram.to_vec()),
+                records: vec![datagram.to_vec()],
                 to_peer: vec![self.0.to_vec()],
             }
         }
@@ -71,7 +76,7 @@ mod tests {
             vec![payload.to_vec()]
         }
 
-        fn sweep(&self, _idle: Duration) {}
+        fn sweep(&self, _idle: Option<Duration>) {}
     }
 
     #[test]
@@ -84,18 +89,18 @@ mod tests {
 
         // A datagram decrypts to its payload plus the datagrams to write back to the peer.
         let out = port.decrypt(peer, b"query");
-        assert_eq!(out.payload.as_deref(), Some(b"query".as_slice()));
+        assert_eq!(out.records, vec![b"query".to_vec()]);
         assert_eq!(out.to_peer, vec![b"flight".to_vec()]);
 
         // An application datagram seals for the wire, whole.
         assert_eq!(port.encrypt(peer, b"answer"), vec![b"answer".to_vec()]);
 
-        // The sweep takes the site's idle timeout, or the default when the site has none.
-        port.sweep(DEFAULT_IDLE);
+        // The sweep takes the site's idle timeout, or `None` when the site has none.
+        port.sweep(Some(DEFAULT_IDLE));
 
-        // The empty result is "this datagram changed nothing": no payload, no write-back.
+        // The empty result is "this datagram changed nothing": no records, no write-back.
         let nothing = Decrypted::empty();
-        assert_eq!(nothing.payload, None);
+        assert!(nothing.records.is_empty());
         assert!(nothing.to_peer.is_empty());
     }
 }

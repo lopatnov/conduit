@@ -22,33 +22,33 @@ const DRAIN_PER_WAKE: usize = 16;
 /// How a session's relay task reaches its client: straight back over the listening socket, or sealed
 /// by the port's DTLS engine first. Pinned when the session's first datagram is delivered — a DTLS
 /// client keeps its wire address (its 5-tuple is its DTLS session), so the pin holds for the session.
+/// The address is the *wire peer*, not the client the PROXY header names: behind a load balancer the
+/// header's source is the session key (caps, rate limit), but the reply must ride the wire 5-tuple the
+/// client's NAT expects, or the balancer's stack drops it.
 #[derive(Clone)]
 pub(crate) enum Downlink {
-    Plain,
+    Plain {
+        wire: SocketAddr,
+    },
     Crypto {
         wire: SocketAddr,
         crypto: Arc<dyn crate::crypto::PortCrypto>,
     },
 }
 
-/// Send one upstream datagram to `client`: plain, or sealed by the port's DTLS engine (one record per
-/// datagram) to the DTLS session's wire address. Nothing goes out for a peer whose engine is gone (it
-/// was swept or never finished its handshake) — the datagram is dropped, at-most-once, and the peer
-/// renegotiates on its next one.
-pub(crate) async fn send_downlink(
-    listen: &UdpSocket,
-    downlink: &Downlink,
-    client: SocketAddr,
-    payload: &[u8],
-) {
+/// Send one upstream datagram back over the session's downlink: plain to the wire peer, or sealed by
+/// the port's DTLS engine (one record per datagram). Returns whether anything went out: an engine that
+/// was swept (or never finished its handshake) produces no datagrams, and a failed send produces none —
+/// neither may be counted as a delivered reply.
+pub(crate) async fn send_downlink(listen: &UdpSocket, downlink: &Downlink, payload: &[u8]) -> bool {
     match downlink {
-        Downlink::Plain => {
-            let _ = listen.send_to(payload, client).await;
-        }
+        Downlink::Plain { wire } => listen.send_to(payload, *wire).await.is_ok(),
         Downlink::Crypto { wire, crypto } => {
+            let mut sent = false;
             for datagram in crypto.encrypt(*wire, payload) {
-                let _ = listen.send_to(&datagram, *wire).await;
+                sent |= listen.send_to(&datagram, *wire).await.is_ok();
             }
+            sent
         }
     }
 }
@@ -89,22 +89,37 @@ pub(crate) async fn relay(
     _permit: crate::session::Permit,
     state: Arc<crate::session::SessionState>,
     mut target_idx: usize,
-    target_addr: String,
+    mut target_addr: String,
     mut shutdown: ShutdownWatch,
 ) {
-    let mut upstream = match connect_upstream(&target_addr).await {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!(
-                port = spec.port,
-                client = %client,
-                target = %target_addr,
-                error = %e,
-                "UDP proxy: the pinned target does not resolve or connect — the session is dropped"
-            );
-            spec.targets.mark_down(target_idx);
-            spec.sessions.remove(client);
-            return;
+    // Connect to the pinned target; on a refusal, try the remaining targets once each — the rule the
+    // forward path applies to a failed send — and pin the session to the first that takes over. Only
+    // when every target fails is the queued datagram dropped and the session removed.
+    let mut upstream = loop {
+        match connect_upstream(&target_addr).await {
+            Ok(s) => break s,
+            Err(e) => {
+                tracing::warn!(
+                    port = spec.port,
+                    client = %client,
+                    target = %target_addr,
+                    error = %e,
+                    "UDP proxy: the pinned target does not resolve or connect — trying the remaining targets"
+                );
+                spec.targets.mark_down(target_idx);
+                let mut tried = vec![false; spec.targets.len()];
+                tried[target_idx] = true;
+                match spec.targets.pick_untried(&tried, Some(spec.port)) {
+                    Some((next, addr)) => {
+                        target_idx = next;
+                        target_addr = addr;
+                    }
+                    None => {
+                        spec.sessions.remove(client);
+                        return;
+                    }
+                }
+            }
         }
     };
     let mut outstanding: u64 = 0;
@@ -118,7 +133,22 @@ pub(crate) async fn relay(
                 let quiet_ms = state.quiet_ms(epoch);
                 let idle_ms = idle.as_millis() as u64;
                 if quiet_ms >= idle_ms {
+                    // Retire the session. A datagram ingress queued between the quiet sample and this
+                    // removal is still in the queue: drain it before the socket closes, so the removal
+                    // racing admission cannot silently drop a datagram that was already accepted.
                     spec.sessions.remove(client);
+                    while let Ok(datagram) = rx.try_recv() {
+                        forward(
+                            &spec,
+                            &mut upstream,
+                            &state,
+                            client,
+                            &datagram,
+                            &mut outstanding,
+                            &mut target_idx,
+                        )
+                        .await;
+                    }
                     return;
                 }
                 Some(idle_ms - quiet_ms)
@@ -152,8 +182,9 @@ pub(crate) async fn relay(
                                 if spec.responses_per_packet > 0 {
                                     if outstanding > 0 {
                                         outstanding -= 1;
-                                        send_downlink(&listen, &downlink, client, &buf[..n]).await;
-                                        spec.counters.relayed_to_client.fetch_add(1, Ordering::Relaxed);
+                                        if send_downlink(&listen, &downlink, &buf[..n]).await {
+                                            spec.counters.relayed_to_client.fetch_add(1, Ordering::Relaxed);
+                                        }
                                         if outstanding == 0 {
                                             // The expected answers are in: end the session early (nginx
                                             // `proxy_responses`), so the upstream socket is not held for
@@ -165,8 +196,9 @@ pub(crate) async fn relay(
                                     // An upstream datagram nobody asked for is dropped: with
                                     // `responsesPerPacket` the operator vouched for one answer per packet.
                                 } else {
-                                    send_downlink(&listen, &downlink, client, &buf[..n]).await;
-                                    spec.counters.relayed_to_client.fetch_add(1, Ordering::Relaxed);
+                                    if send_downlink(&listen, &downlink, &buf[..n]).await {
+                                        spec.counters.relayed_to_client.fetch_add(1, Ordering::Relaxed);
+                                    }
                                 }
                                 drained += 1;
                                 if drained >= DRAIN_PER_WAKE {
@@ -176,7 +208,10 @@ pub(crate) async fn relay(
                             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                             Err(e) if is_unreachable(&e) => {
                                 spec.counters.upstream_errors.fetch_add(1, Ordering::Relaxed);
-                                rehome(&spec, &mut upstream, client, &mut target_idx).await;
+                                // The same verdict the send-error path gives: this target is bad, so new
+                                // sessions on the port must not pick it while another one is up.
+                                spec.targets.mark_down(target_idx);
+                                rehome(&spec, &mut upstream, client, &mut target_idx, &mut outstanding).await;
                                 break;
                             }
                             Err(e) => {
@@ -218,12 +253,12 @@ async fn forward(
     target_idx: &mut usize,
 ) {
     let client_port = Some(spec.port);
-    let mut tried = vec![false; spec.targets.len()];
-    tried[*target_idx] = true;
     if upstream.send(datagram).await.is_ok() {
         count_forwarded(spec, outstanding);
         return;
     }
+    let mut tried = vec![false; spec.targets.len()];
+    tried[*target_idx] = true;
     spec.counters
         .upstream_errors
         .fetch_add(1, Ordering::Relaxed);
@@ -245,13 +280,17 @@ async fn forward(
         };
         match socket.send(datagram).await {
             Ok(_) => {
+                let from = spec.targets.targets[*target_idx].raw.clone();
                 *upstream = socket;
                 *target_idx = next;
+                // The old socket is closed: the replies it still owed can no longer arrive, so the new
+                // target's account starts empty instead of inheriting debt it can never pay.
+                *outstanding = 0;
                 spec.counters.rehomes.fetch_add(1, Ordering::Relaxed);
                 tracing::info!(
                     port = spec.port,
                     client = %client,
-                    from = %spec.targets.targets[*target_idx].raw,
+                    from = %from,
                     to = %spec.targets.targets[next].raw,
                     "UDP proxy: session re-homed"
                 );
@@ -287,11 +326,14 @@ fn count_forwarded(spec: &Arc<PortSpec>, outstanding: &mut u64) {
 /// Re-home after an upstream transport error surfaced on receive (the ICMP of a datagram already sent, which
 /// cannot be attributed and is not re-sent): try the other targets once each, and keep the old socket when
 /// none takes over — the session stays, the next datagram goes to the old target, and a later error re-homes.
+/// A takeover resets the `responsesPerPacket` account: the old socket is closed, its replies can no longer
+/// arrive, and debt it leaves on the counter would stall the session's early retirement.
 async fn rehome(
     spec: &Arc<PortSpec>,
     upstream: &mut UdpSocket,
     client: SocketAddr,
     target_idx: &mut usize,
+    outstanding: &mut u64,
 ) {
     let mut tried = vec![false; spec.targets.len()];
     tried[*target_idx] = true;
@@ -301,6 +343,7 @@ async fn rehome(
         if let Ok(socket) = connect_upstream(&addr).await {
             *upstream = socket;
             *target_idx = next;
+            *outstanding = 0;
             spec.counters.rehomes.fetch_add(1, Ordering::Relaxed);
             tracing::info!(
                 port = spec.port,
