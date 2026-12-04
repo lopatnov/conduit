@@ -6,7 +6,7 @@
 //! the limit is dropped at once — a proxy never queues what it cannot send (at-most-once).
 
 use std::net::IpAddr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 
@@ -58,11 +58,18 @@ pub enum Admit {
 impl IpRateLimiter {
     pub fn new(cfg: &PerIpRateLimit) -> Self {
         let window = cfg.window();
+        // A swept bucket is rebuilt full, so a drained bucket must outlive its refill: sweeping it
+        // earlier would hand the client a fresh burst it has not earned (the `burst` doc promises the
+        // sustained rate stays capped). The TTL is therefore at least the time a full bucket takes.
+        let full_refill = Duration::try_from_secs_f64(cfg.capacity() as f64 / cfg.refill_per_sec())
+            .unwrap_or(Duration::MAX);
         Self {
             limit: cfg.limit,
             capacity: cfg.capacity() as f64,
             refill_per_sec: cfg.refill_per_sec(),
-            ttl: (window * BUCKET_TTL_FACTOR).max(BUCKET_TTL_MIN),
+            ttl: (window * BUCKET_TTL_FACTOR)
+                .max(BUCKET_TTL_MIN)
+                .max(full_refill),
             buckets: DashMap::new(),
             throttle: Throttle::default(),
             full_throttle: Throttle::default(),
