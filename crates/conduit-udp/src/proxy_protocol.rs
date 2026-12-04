@@ -5,24 +5,16 @@
 //! an address that is not a trusted source — is dropped before a byte of it reaches an upstream. There is no
 //! v1 over datagrams: the text form is defined for streams only. A truncated or declared-too-long header
 //! cannot wait for more bytes the way a stream's would (a datagram is atomic), so it is refused outright.
+//!
+//! The v2 checks themselves are one copy for both passthrough transports
+//! ([`conduit_config_core::proxy_protocol`]); what is UDP's own is the front door: a datagram cannot wait
+//! for the bytes its header declares, and only a datagram (or unspecified) transport is accepted.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::IpAddr;
 
-/// The fixed 12-byte signature of a v2 header.
-pub const V2_SIGNATURE: [u8; 12] = *b"\r\n\r\n\0\r\nQUIT\n";
+use conduit_config_core::proxy_protocol::{parse_endpoints, parse_prefix, V2Error};
 
-/// What a header says about the datagram.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Header {
-    /// No client address: a health check of the load balancer itself (v2 `LOCAL`), or an address family or
-    /// transport that names no endpoint. Keep the address of the socket.
-    Local,
-    /// The client (`source`) and the address it sent to (`destination`).
-    Proxy {
-        source: SocketAddr,
-        destination: SocketAddr,
-    },
-}
+pub use conduit_config_core::proxy_protocol::{Header, V2_SIGNATURE};
 
 /// A header at the start of a datagram: what it says and what payload follows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,127 +39,49 @@ pub fn parse_datagram(buf: &[u8], max: usize) -> Result<ParsedDatagram<'_>, Erro
     if buf.len() < 16 || buf[..12] != V2_SIGNATURE {
         return Err(Error::NotProxyProtocol);
     }
-    let (version, command) = (buf[12] >> 4, buf[12] & 0x0f);
-    if version != 2 {
-        return Err(Error::Invalid("v2 header has a version other than 2"));
-    }
-    if command > 1 {
-        return Err(Error::Invalid(
-            "v2 header has a command other than LOCAL or PROXY",
-        ));
-    }
-    let (family, protocol) = (buf[13] >> 4, buf[13] & 0x0f);
-    let declared = usize::from(u16::from_be_bytes([buf[14], buf[15]]));
-    let total = 16 + declared;
-    if total > max {
-        return Err(Error::TooLong);
-    }
-    if buf.len() < total {
+    let prefix = parse_prefix(buf, max).map_err(v2_error)?;
+    if buf.len() < prefix.total {
         // A stream would wait for the rest; a datagram is atomic, so this one is broken.
         return Err(Error::Invalid(
             "the datagram is shorter than its header declares",
         ));
     }
-    let body = &buf[16..total];
-    let header = if command == 0 {
+    let payload = &buf[prefix.total..];
+    if prefix.command == 0 {
         // LOCAL: the address block and the TLVs are ignored, whatever they hold.
-        Header::Local
-    } else {
-        // PROXY. Over a datagram listener only a datagram (or unspecified) transport makes sense; a stream
-        // header is the load balancer misconfiguring its UDP farm. The transport values above DGRAM are
-        // reserved: the spec requires the receiver to reject them (a receiver that ignores them would
-        // mis-parse whatever a future spec puts in the address block).
-        if protocol == 1 {
-            return Err(Error::Invalid(
-                "v2 header is for a stream transport, not a datagram",
-            ));
-        }
-        if protocol > 2 {
-            return Err(Error::Invalid("v2 header uses a reserved transport value"));
-        }
-        match family {
-            // UNSPEC: the receiver ignores whatever the block holds and uses the address of the socket.
-            0 => Header::Local,
-            // An IP family with an UNSPEC transport (`0x10`, `0x20`) names no endpoint: the spec lets the
-            // receiver use the address of the socket, so the advertised endpoints are not believed.
-            1 | 2 if protocol == 0 => Header::Local,
-            1 => {
-                let (addresses, tlvs) = split_block(body, 12)?;
-                check_tlvs(tlvs)?;
-                let ip = |o: &[u8]| IpAddr::V4(Ipv4Addr::new(o[0], o[1], o[2], o[3]));
-                Header::Proxy {
-                    source: canonical(SocketAddr::new(
-                        ip(&addresses[0..4]),
-                        u16::from_be_bytes([addresses[8], addresses[9]]),
-                    )),
-                    destination: canonical(SocketAddr::new(
-                        ip(&addresses[4..8]),
-                        u16::from_be_bytes([addresses[10], addresses[11]]),
-                    )),
-                }
-            }
-            2 => {
-                let (addresses, tlvs) = split_block(body, 36)?;
-                check_tlvs(tlvs)?;
-                let ip = |o: &[u8]| {
-                    let mut b = [0u8; 16];
-                    b.copy_from_slice(o);
-                    IpAddr::V6(Ipv6Addr::from(b))
-                };
-                Header::Proxy {
-                    source: canonical(SocketAddr::new(
-                        ip(&addresses[0..16]),
-                        u16::from_be_bytes([addresses[32], addresses[33]]),
-                    )),
-                    destination: canonical(SocketAddr::new(
-                        ip(&addresses[16..32]),
-                        u16::from_be_bytes([addresses[34], addresses[35]]),
-                    )),
-                }
-            }
-            // UNIX (two 108-byte socket paths): not an IP address Conduit can use, but the TLVs after them are still checked.
-            3 => {
-                let (_, tlvs) = split_block(body, 216)?;
-                check_tlvs(tlvs)?;
-                Header::Local
-            }
-            _ => return Err(Error::Invalid("v2 header has an unknown address family")),
-        }
-    };
+        return Ok(ParsedDatagram {
+            header: Header::Local,
+            payload,
+        });
+    }
+    // PROXY. Over a datagram listener only a datagram (or unspecified) transport makes sense; a stream
+    // header is the load balancer misconfiguring its UDP farm. The transport values above DGRAM are
+    // reserved: the spec requires the receiver to reject them (a receiver that ignores them would
+    // mis-parse whatever a future spec puts in the address block).
+    if prefix.protocol == 1 {
+        return Err(Error::Invalid(
+            "v2 header is for a stream transport, not a datagram",
+        ));
+    }
+    if prefix.protocol > 2 {
+        return Err(Error::Invalid("v2 header uses a reserved transport value"));
+    }
+    let header = parse_endpoints(prefix.family, prefix.protocol, &buf[16..prefix.total])
+        .map_err(v2_error)?;
     Ok(ParsedDatagram {
         header,
-        payload: &buf[total..],
+        payload,
     })
 }
 
-/// The address block of `size` bytes at the start of a v2 body, and the TLVs after it.
-fn split_block(body: &[u8], size: usize) -> Result<(&[u8], &[u8]), Error> {
-    if body.len() < size {
-        return Err(Error::Invalid(
-            "v2 address block is shorter than its family needs",
-        ));
+/// Map the shared v2 checks onto this module's error shape (the transport-specific refusals above never
+/// pass a `NotV2` through: the datagram check above has already routed on the signature and the 16 bytes).
+fn v2_error(e: V2Error) -> Error {
+    match e {
+        V2Error::NotV2 => Error::NotProxyProtocol,
+        V2Error::Invalid(why) => Error::Invalid(why),
+        V2Error::TooLong => Error::TooLong,
     }
-    Ok(body.split_at(size))
-}
-
-/// The TLVs of a v2 header (`type: u8, length: u16, value`) must tile `tlvs` exactly. The values are not read.
-fn check_tlvs(mut tlvs: &[u8]) -> Result<(), Error> {
-    while !tlvs.is_empty() {
-        if tlvs.len() < 3 {
-            return Err(Error::Invalid("v2 TLV is cut short"));
-        }
-        let len = usize::from(u16::from_be_bytes([tlvs[1], tlvs[2]]));
-        if tlvs.len() < 3 + len {
-            return Err(Error::Invalid("v2 TLV is longer than the header"));
-        }
-        tlvs = &tlvs[3 + len..];
-    }
-    Ok(())
-}
-
-/// An IPv4-mapped IPv6 address as the IPv4 address it carries.
-fn canonical(addr: SocketAddr) -> SocketAddr {
-    SocketAddr::new(addr.ip().to_canonical(), addr.port())
 }
 
 /// The PROXY protocol policy of one site, as its relay tasks read it: the addresses or CIDRs whose header is
