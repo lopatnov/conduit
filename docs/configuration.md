@@ -4292,7 +4292,11 @@ sites:
 > retires a session an operator stopped using, and each session holds one upstream socket (one file
 > descriptor), so the default is set low — a DNS or NTP exchange is over in seconds. A protocol that
 > legitimately sits quiet for longer (a WireGuard tunnel between exchanges) needs a larger value or `0`.
-> The timeout counts datagrams in **both** directions: an answer resets it like a request does.
+> The timeout counts datagrams in **both** directions: an answer resets it like a request does. `0`
+> keeps every session that reached an upstream, and with `udp-dtls` every handshaken client — the one
+> exception is a client that never finishes its DTLS handshake: those half-open engines are swept
+> after about 10 seconds on their own clock, so `0` does not let a flood of forged handshakes
+> accumulate.
 
 > **`responsesPerPacket` defaults to `0`, not nginx's `1`:** an upstream that speaks first (a WireGuard
 > keepalive, a second DNS answer) would be dropped by an early end, and a UDP proxy that is safe for
@@ -4336,7 +4340,10 @@ sites:
 > without a header, is dropped. The client address of the header drives `maxConnectionsPerIp` and
 > `rateLimitPerIp`, so the limits count clients, not the load balancer. `timeoutMs` does not apply (a
 > datagram is atomic, there is nothing to wait for), and a v2 `LOCAL` command (the load balancer's own
-> health check) passes with the socket's address as the client.
+> health check) passes with the socket's address as the client. A `udp.dtls` site refuses
+> `proxyProtocol` at validation: the header would be fed to the DTLS engine before any handshake, and
+> the engine table is keyed by the wire peer — the load balancer — so the clients behind it would
+> share one engine. A DTLS port takes clients directly.
 >
 > ```yaml
 > sites:
@@ -4352,8 +4359,11 @@ sites:
 > of the range (at most 1024, never 0) is opened as its own listening socket and they all share one
 > proxy, so `maxConnections` and `maxConnectionsPerIp` count the whole site. A target may then be a
 > **bare host** (`"game.internal"`): it is reached on the port the client sent to, which suits a
-> backend that uses the same numbers. Overlapping ports are refused at validation. See
-> [Port ranges](protocols.md#port-ranges-on-a-tcp-site) for the bind-failure behavior and the cap.
+> backend that uses the same numbers. Overlapping ports are refused at validation.
+>
+> A bind failure behaves differently from TCP: a TCP port that is in use is retried for about half a
+> minute, but a `udp` port that cannot be bound aborts the start-up with an error naming the port —
+> there is no retry loop, so free the port (or drop it from the range) and start again.
 >
 > ```yaml
 > sites:

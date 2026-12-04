@@ -47,7 +47,7 @@ Cells marked with a feature badge require `cargo build --features <name>` (or th
 | Custom Rhai middleware                  | `rhai-middleware.yaml`                   | `--features rhai` |
 | External processor over gRPC (ext_proc) | `ext-proc.yaml`                          | `--features ext-proc` |
 | File upload                             | `file-upload.yaml`                       | `--features upload` |
-| UDP datagram proxy (DNS, NTP, QUIC…)    | `udp.yaml`                               | `--features udp`    |
+| UDP datagram proxy (DNS, NTP, QUIC…)    | `udp.yaml`                               | `--features udp` (DTLS: `--features udp-dtls`) |
 
 For each scenario with both YAML and JSON side by side, and explanations, see
 **[docs/recipes.md](../docs/recipes.md)**.

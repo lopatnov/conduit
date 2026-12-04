@@ -116,6 +116,9 @@ sites:
     tcp: {targets: ["ftp.internal"]}   # no port: the upstream is reached on the port the client connected to
 ```
 
+A `udp` site takes the same range string and the same bare-host rule; its own notes (site-wide caps,
+the bind-failure behavior, which differs from TCP's) are in [UDP proxy](configuration.md#udp-proxy).
+
 - `port: "A-B"` opens **every port of the range**, each as its own listening socket (one file descriptor per port). The
   range holds at most 1024 ports and must not include 0; a range on a site without `tcp` is refused. The cap is there
   because every port is a listening socket (a file descriptor) of its own, and a range such as `1-65535` is far more
@@ -217,11 +220,15 @@ server. Conduit refuses two `udp` sites on one port, but never a `udp` site next
   decrypts or re-assembles QUIC packets; the upstream terminates QUIC and its TLS.
 - A client that changes networks gets a new source address and opens a new session to a new upstream socket; the QUIC
   connection survives on the upstream through its connection IDs — that is QUIC's own migration mechanism, and it is
-  what makes the at-most-once relay invisible here.
+  what makes the at-most-once relay invisible here. It only holds when the new session lands on the **same** upstream:
+  with one target that is always true; with several, the strategy re-picks and the new datagrams may reach a different
+  server that does not know the connection — keep one target (or upstreams that share QUIC connection state) behind a
+  site that must survive client migration.
 - `idleTimeoutSecs` must be longer than the QUIC idle timeout the server advertises, or Conduit retires the pinned
   upstream socket under a live connection (the next datagram opens a new one, QUIC retransmits, but the path resets).
   60 s covers most servers' 30 s default; `0` never retires.
-- The upstream sees Conduit's address as every client's; client-IP rules at the backend need the [PROXY
+- The upstream sees Conduit's address as every client's; Conduit never writes a PROXY protocol header to a `udp`
+  upstream (reading one from a load balancer in front is supported). Client-IP rules at the backend need the [PROXY
   protocol](configuration.md#proxy-protocol) behind a UDP load balancer, or Conduit to be the only address that can
   reach the upstream.
 

@@ -7,7 +7,7 @@
 ## at-most-once: a datagram that cannot be sent is retried on the remaining
 ## targets once each and then dropped.
 ##
-## Run: cargo run -- --features udp --config examples/udp.yaml
+## Run: cargo run --features udp -- --config examples/udp.yaml
 ## Try it: dig @127.0.0.1 -p 5353 example.com
 
 sites:

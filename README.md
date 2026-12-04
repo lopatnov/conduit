@@ -472,7 +472,7 @@ Each archive holds one file, named like the archive without `.tar.gz` or `.zip`.
 
 | Build        | File                                      | What it is                                                           |
 | ------------ | ----------------------------------------- | -------------------------------------------------------------------- |
-| **full**     | `conduit-<target>.tar.gz`                 | every optional feature (scripting, WebAssembly, TCP, UDP, uploads, …) |
+| **full**     | `conduit-<target>.tar.gz`                 | every optional feature (scripting, WebAssembly, TCP, UDP, uploads, …) except `udp-dtls`, which rides on OpenSSL |
 | **standard** | `conduit-<target>-standard.tar.gz`        | the default build plus JWT, consumers, forward auth, caching and ACME |
 | **gateway**  | `conduit-<target>-gateway.tar.gz`         | an API gateway: the standard stack without static files and live reload |
 | **static**   | `conduit-<target>-static.tar.gz`          | a static file server that does not proxy                             |
