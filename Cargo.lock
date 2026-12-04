@@ -4316,7 +4316,7 @@ dependencies = [
  "flurry",
  "hashbrown 0.17.1",
  "log",
- "parking_lot 0.13.0",
+ "parking_lot 0.12.5",
  "rand 0.8.8",
  "tokio",
 ]
