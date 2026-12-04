@@ -210,18 +210,21 @@ pub(super) fn tcp_tls_by_port(
 }
 
 /// The `proxyProtocol` block of every site that has one, by every port it listens on (the first site wins for a
-/// repeated port; validation requires sites that share a port to agree).
+/// repeated port; validation requires sites that share a port to agree). The key carries the transport: a `udp`
+/// listener and an HTTP listener on one port number are two sockets with two policies, and a change on one of
+/// them must not be masked by the other's.
 pub(super) fn proxy_protocol_by_port(
     cfg: &crate::config::schema::AppConfig,
-) -> std::collections::BTreeMap<u16, &crate::config::schema::ProxyProtocolConfig> {
+) -> std::collections::BTreeMap<(bool, u16), &crate::config::schema::ProxyProtocolConfig> {
     let mut out = std::collections::BTreeMap::new();
     for site in &cfg.sites {
         if let Some(pp) = site.proxy_protocol.as_ref() {
             let claim = site.port.unwrap_or_else(|| {
                 crate::config::schema::SitePort::single(if site.tls.is_some() { 443 } else { 80 })
             });
+            let udp = site.udp.is_some();
             for p in claim.ports() {
-                out.entry(p).or_insert(pp);
+                out.entry((udp, p)).or_insert(pp);
             }
         }
     }
@@ -396,16 +399,17 @@ pub(crate) fn detect_cold_changes_in(
     // would keep requiring the header) until a restart (issues #42 and #757).
     let old_p = proxy_protocol_by_port(old);
     let new_p = proxy_protocol_by_port(new);
-    for port in old_p
+    for (udp, port) in old_p
         .keys()
         .chain(new_p.keys())
         .collect::<std::collections::BTreeSet<_>>()
     {
         if !crate::config::schema::ProxyProtocolConfig::same_policy(
-            old_p.get(port).copied(),
-            new_p.get(port).copied(),
+            old_p.get(&(*udp, *port)).copied(),
+            new_p.get(&(*udp, *port)).copied(),
         ) {
-            cold.push(format!("sites[port {port}].proxyProtocol"));
+            let space = if *udp { "udp port" } else { "port" };
+            cold.push(format!("sites[{space} {port}].proxyProtocol"));
         }
     }
 

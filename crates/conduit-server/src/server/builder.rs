@@ -280,16 +280,20 @@ pub fn run_server(
             .filter(|p| !port_tls.contains_key(p))
             .chain(redirect_ports.iter().copied())
             .collect();
+        // The challenge port is a TCP listener: a `udp` site on the same number shares nothing with it
+        // (a UDP socket and a TCP socket may both bind 80), so UDP claims must not disable a renewal.
         let other_ports: std::collections::HashSet<u16> = port_tls
             .keys()
             .copied()
             .chain(tcp_ports.iter().copied())
-            .chain(udp_ports.iter().copied())
             .collect();
         plan_acme_renewals(&config, &token_ports, &other_ports)
     };
     #[cfg(not(feature = "acme"))]
     let _ = (&redirect_ports, &tcp_ports, &udp_ports);
+    // `udp_ports` feeds nothing else: the challenge-port conflict check above must not see it.
+    #[cfg(feature = "acme")]
+    let _ = &udp_ports;
 
     let admin = AdminApiService {
         state: state.clone(),

@@ -255,6 +255,19 @@ fn validate_udp_site(
             "tls does not apply to a udp site: TLS over UDP is DTLS — set the certificate on udp.dtls",
         ));
     }
+    // The PROXY v2 header is plaintext framing at the start of a datagram; on a DTLS port the datagram
+    // is handed to the DTLS engine first, so the header would be read as TLS records and the handshake
+    // would never complete (and the engine map is keyed by the wire peer — the load balancer — so the
+    // clients behind it would share one engine anyway). Refuse the combination: the DTLS site takes
+    // clients directly.
+    if site.proxy_protocol.is_some() && udp.dtls.is_some() {
+        errors.push(ValidationError::new(
+            format!("{prefix}.proxyProtocol"),
+            "proxyProtocol cannot be combined with udp.dtls: the PROXY header would be fed to the DTLS \
+             engine before any handshake, and DTLS behind a load balancer is not supported — the DTLS \
+             port takes clients directly",
+        ));
+    }
     // A UDP site relays datagrams and runs no filter chain, so an access-control or traffic-control key on it
     // would be silently ignored: an operator who adds `ipFilter` to a DNS port would believe it is protected.
     // Refuse it. Per-client datagram limiting lives in `udp.rateLimitPerIp`.

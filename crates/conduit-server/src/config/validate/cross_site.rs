@@ -186,13 +186,20 @@ pub(super) fn validate_no_duplicate_host_port(
     let mut udp_claims: Vec<(SitePort, usize)> = Vec::new();
 
     for (i, site) in config.sites.iter().enumerate() {
+        // A site may carry both transports (HTTP/2 on TCP and QUIC on UDP of one number): each claim is
+        // checked in its own port space, and the HTTP listener check runs only when neither is present.
+        let mut http_site = true;
         if site.tcp.is_some() {
             check_tcp_site_port_conflicts(i, tcp_claim(site), &tcp_claims, &seen, errors);
             tcp_claims.push((tcp_claim(site), i));
-        } else if site.udp.is_some() {
+            http_site = false;
+        }
+        if site.udp.is_some() {
             check_udp_site_port_conflicts(i, udp_claim(site), &udp_claims, errors);
             udp_claims.push((udp_claim(site), i));
-        } else {
+            http_site = false;
+        }
+        if http_site {
             check_http_site_port_conflicts(
                 i,
                 site,
