@@ -150,10 +150,12 @@ impl SessionState {
             .saturating_sub(self.last_activity_ms.load(Ordering::Relaxed))
     }
 
-    /// Note activity in either direction, now.
+    /// Note activity in either direction, now. `fetch_max`, not `store`: ingress and the relay task may
+    /// sample a moment apart and store out of order, and a stale store would move the quiet clock backward
+    /// and retire a session that has only just been active.
     pub fn touch(&self, epoch: Instant) {
         self.last_activity_ms
-            .store(epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
+            .fetch_max(epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
     }
 }
 

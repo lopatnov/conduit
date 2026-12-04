@@ -100,17 +100,20 @@ impl Counters {
 // ── The per-port spec ──────────────────────────────────────────────────────
 
 /// The state of one site that all the ports of its claim share: the session caps and the per-IP rate
-/// limiter are site-wide, so a range of ports does not multiply them.
+/// limiter are site-wide, so a range of ports does not multiply them, and the targets are shared so the
+/// round-robin sequence and the down marks are site-wide too. The session table itself is *not* shared:
+/// a client that sends to two ports of a range is two sessions, each pinned to its own port's target.
 pub struct SiteShared {
-    pub sessions: Arc<SessionTable>,
+    pub limits: Arc<Limits>,
+    pub(crate) targets: Arc<TargetSet>,
     pub rate_limit: Option<Arc<IpRateLimiter>>,
 }
 
 impl SiteShared {
     pub fn new(cfg: &UdpConfig) -> Self {
-        let limits = Limits::new(cfg.max_connections, cfg.max_connections_per_ip);
         Self {
-            sessions: SessionTable::new(limits),
+            limits: Limits::new(cfg.max_connections, cfg.max_connections_per_ip),
+            targets: Arc::new(TargetSet::new(cfg)),
             rate_limit: cfg
                 .rate_limit_per_ip
                 .as_ref()
@@ -126,7 +129,7 @@ pub struct PortSpec {
     pub port: u16,
     /// The site's index, for the log lines.
     pub site: usize,
-    pub(crate) targets: TargetSet,
+    pub(crate) targets: Arc<TargetSet>,
     /// The idle timeout, resolved (`None` = never retire a quiet session).
     pub(crate) idle: Option<Duration>,
     /// Upstream datagrams expected per client datagram; `0` = never end a session early.
@@ -151,9 +154,11 @@ impl PortSpec {
         Self::with_shared(site, port, cfg, proxy_policy, crypto, &SiteShared::new(cfg))
     }
 
-    /// Build a spec that shares the site's session table and rate limiter. A site that claims a range of
-    /// ports must keep its `maxConnections`, `maxConnectionsPerIp` and `rateLimitPerIp` site-wide: building
-    /// a fresh table and limiter per port would multiply every cap by the number of ports in the range.
+    /// Build a spec that shares the site's session caps, rate limiter and targets. A site that claims a
+    /// range of ports must keep its `maxConnections`, `maxConnectionsPerIp` and `rateLimitPerIp` site-wide:
+    /// building a fresh limiter per port would multiply every cap by the number of ports in the range. The
+    /// session table itself is per port: the client behind a range (or behind a NAT) speaks to each port as
+    /// its own session, and a datagram sent to port 5001 must not ride the relay pinned to port 5000.
     pub fn with_shared(
         site: usize,
         port: u16,
@@ -165,13 +170,13 @@ impl PortSpec {
         Self {
             port,
             site,
-            targets: TargetSet::new(cfg),
+            targets: Arc::clone(&shared.targets),
             idle: cfg.idle_timeout(),
             responses_per_packet: cfg.responses_per_packet.unwrap_or(0),
             rate_limit: shared.rate_limit.clone(),
             proxy_policy,
             crypto,
-            sessions: Arc::clone(&shared.sessions),
+            sessions: SessionTable::new(Arc::clone(&shared.limits)),
             counters: Counters::default(),
         }
     }
@@ -180,8 +185,10 @@ impl PortSpec {
     /// `None` when the PROXY protocol policy drops it: a datagram from an address that is not a trusted source,
     /// or one that carries no valid header (the header is required on every datagram). A `LOCAL` header is a
     /// health check of the load balancer itself and keeps the address of the socket; a `PROXY` one replaces the
-    /// address of the socket with the client it names — for the session, the caps and the rate limit alike. On a
-    /// DTLS port the peer is the client itself, so a header inside the decrypted payload trusts the DTLS peer.
+    /// address of the socket with the client it names — for the session key, the caps and the rate limit alike,
+    /// while the replies still go to the wire peer the datagram arrived from (the balancer's NAT drops a reply
+    /// that does not ride the 5-tuple it opened). On a DTLS port the peer is the client itself, so a header
+    /// inside the decrypted payload trusts the DTLS peer.
     fn ingress<'a>(&self, datagram: &'a [u8], peer: SocketAddr) -> Option<(SocketAddr, &'a [u8])> {
         let Some(policy) = &self.proxy_policy else {
             return Some((peer, datagram));
@@ -316,9 +323,12 @@ async fn sweeper((rate_limits, cryptos): Sweepables, mut shutdown: ShutdownWatch
                     rate_limit.sweep();
                 }
                 for (crypto, idle) in &cryptos {
-                    // A dead peer's DTLS engine must not live forever: the site's idle timeout, or the
-                    // crypto default when the site never retires a quiet session.
-                    crypto.sweep(idle.unwrap_or(crate::crypto::DEFAULT_IDLE));
+                    // A dead peer's DTLS engine must not live forever: the site's idle timeout (`0`
+                    // = never — the operator chose to keep quiet sessions, engines included). The
+                    // engines that never finished a handshake are not covered by that promise: they
+                    // are half-open addresses, not sessions, and the terminator drops them on its
+                    // own short clock so a forged-ClientHello flood cannot pin the table.
+                    crypto.sweep(*idle);
                 }
             }
         }
@@ -343,28 +353,37 @@ async fn listen_loop(listen: Arc<UdpSocket>, spec: Arc<PortSpec>, mut shutdown: 
                     }
                     // The transport crypto decrypts first (the payload it yields may carry a PROXY
                     // protocol header, which ingress parses next), and its handshake or control
-                    // datagrams go straight back to the peer.
-                    let (datagram, downlink) = match &spec.crypto {
+                    // datagrams go straight back to the peer. One datagram may carry several DTLS
+                    // application records: each record is a message of the framed protocol behind
+                    // the proxy, so each is delivered to its session as its own datagram.
+                    match &spec.crypto {
                         Some(crypto) => {
                             let feed = crypto.decrypt(peer, &buf[..n]);
                             for out in &feed.to_peer {
                                 let _ = listen.send_to(out, peer).await;
                             }
-                            match feed.payload {
-                                Some(payload) => (
-                                    payload,
-                                    Downlink::Crypto {
-                                        wire: peer,
-                                        crypto: Arc::clone(crypto),
-                                    },
-                                ),
-                                None => continue,
+                            if feed.records.is_empty() {
+                                continue;
+                            }
+                            let downlink = Downlink::Crypto {
+                                wire: peer,
+                                crypto: Arc::clone(crypto),
+                            };
+                            for record in &feed.records {
+                                if let Some((client, payload)) = spec.ingress(record, peer) {
+                                    deliver(&listen, &spec, client, payload, &downlink, &shutdown)
+                                        .await;
+                                }
                             }
                         }
-                        None => (buf[..n].to_vec(), Downlink::Plain),
-                    };
-                    if let Some((client, payload)) = spec.ingress(&datagram, peer) {
-                        deliver(&listen, &spec, client, payload, &downlink, &shutdown).await;
+                        None => {
+                            let (datagram, downlink) =
+                                (buf[..n].to_vec(), Downlink::Plain { wire: peer });
+                            if let Some((client, payload)) = spec.ingress(&datagram, peer) {
+                                deliver(&listen, &spec, client, payload, &downlink, &shutdown)
+                                    .await;
+                            }
+                        }
                     }
                 }
                 Err(e) => {

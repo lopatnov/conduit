@@ -40,6 +40,20 @@ const MAX_RECORD: usize = 16384;
 /// peer retransmits (every real DTLS stack does), and the sweep frees engines as peers go quiet.
 pub const MAX_ENGINES: usize = 10_000;
 
+/// The most *un-handshaken* engines one port's terminator holds. An engine that has not finished
+/// its handshake belongs to an address that never proved it can receive (the cookie exchange is
+/// not stateless here — the engine is allocated on the first flight, before the cookie comes
+/// back), so a forged-ClientHello flood must not be able to fill [`MAX_ENGINES`] and lock out
+/// every legitimate client. This smaller cap is what such a flood hits; it is drained by the
+/// short un-handshaken sweep below, so legitimate peers keep getting in. The stronger design —
+/// answering cookieless flights without allocating anything (a `DTLSv1_listen`-style pre-check) —
+/// stays open as follow-up work.
+pub const MAX_UNHANDSHAKEN: usize = 1024;
+
+/// How long an engine that never finished its handshake may sit before the sweep drops it, even on
+/// a site with no idle timeout: it is a half-open address, not a session.
+const UNHANDSHAKEN_IDLE: Duration = Duration::from_secs(10);
+
 /// The length of a HelloVerifyRequest cookie: half a SHA-256 HMAC, plenty against forgery.
 const COOKIE_LEN: usize = 16;
 
@@ -50,6 +64,8 @@ const COOKIE_SECRET_LEN: usize = 32;
 pub struct DtlsTerminator {
     ctx: SslContext,
     sessions: DashMap<SocketAddr, PeerSession>,
+    /// The identity source for [`PeerSession::id`].
+    next_id: std::sync::atomic::AtomicU64,
     /// Decides which engine errors are worth a log line (a client can cause them at will).
     throttle: Throttle,
     /// Decides which "the engine table is full" drops are worth a log line.
@@ -60,24 +76,51 @@ struct PeerSession {
     stream: SslStream<Channel>,
     handshaken: bool,
     last_seen: Instant,
+    /// The engine's identity, unique per process: a removal issued after the guard was released
+    /// (a failed write, a close_notify) must drop *this* engine, not a replacement a concurrent
+    /// ClientHello has already installed for the same address.
+    id: u64,
 }
 
 impl DtlsTerminator {
+    /// A terminator for another port of the same site: the parsed certificate context is shared (it is
+    /// reference-counted inside OpenSSL), while the engine map is fresh. Engines are keyed by the wire peer
+    /// alone — `decrypt` never sees the destination port — so two ports of a range sharing one map would run
+    /// a client's two DTLS associations into one SSL object, mixing their keys and record state.
+    pub fn share_context(&self) -> Self {
+        Self {
+            ctx: self.ctx.clone(),
+            sessions: DashMap::new(),
+            next_id: std::sync::atomic::AtomicU64::new(0),
+            throttle: Throttle::default(),
+            full_throttle: Throttle::default(),
+        }
+    }
     /// The terminator of a port whose certificate and key are the PEM files at `cert` and `key`.
     /// A bad pair fails the start-up (the builder refuses the port, as it refuses a busy one).
+    /// The certificate file may hold the whole chain: the leaf is installed as the certificate and
+    /// every following certificate is added to the chain a client verifies against — a client that
+    /// trusts the root but not the intermediates could otherwise never verify this server.
     pub fn new(cert: &str, key: &str) -> anyhow::Result<Arc<Self>> {
         let cert_pem = std::fs::read(cert)
             .map_err(|e| anyhow::anyhow!("dtls: cannot read the certificate {cert}: {e}"))?;
-        let cert = X509::from_pem(&cert_pem)
-            .map_err(|e| anyhow::anyhow!("{cert} is not a readable PEM certificate: {e}"))?;
         let key_pem = std::fs::read(key)
             .map_err(|e| anyhow::anyhow!("dtls: cannot read the private key {key}: {e}"))?;
         let key = PKey::private_key_from_pem(&key_pem)
             .map_err(|e| anyhow::anyhow!("{key} is not a readable PEM private key: {e}"))?;
+        let mut chain = X509::stack_from_pem(&cert_pem)
+            .map_err(|e| anyhow::anyhow!("{cert} is not a readable PEM certificate: {e}"))?;
+        let leaf = chain
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("{cert} holds no certificate"))?
+            .clone();
         let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::dtls())?;
-        builder.set_certificate(&cert)?;
+        builder.set_certificate(&leaf)?;
         builder.set_private_key(&key)?;
         builder.check_private_key()?;
+        for intermediate in chain.drain(..).skip(1) {
+            builder.add_extra_chain_cert(intermediate)?;
+        }
         enable_stateless_cookies(&mut builder)?;
         Ok(Self::with_context(builder.build().into_context()))
     }
@@ -87,6 +130,7 @@ impl DtlsTerminator {
         Arc::new(Self {
             ctx,
             sessions: DashMap::new(),
+            next_id: std::sync::atomic::AtomicU64::new(0),
             throttle: Throttle::default(),
             full_throttle: Throttle::default(),
         })
@@ -104,20 +148,29 @@ impl DtlsTerminator {
             stream,
             handshaken: false,
             last_seen: Instant::now(),
+            id: self
+                .next_id
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         })
     }
 }
 
 impl PortCrypto for DtlsTerminator {
     fn decrypt(&self, peer: SocketAddr, datagram: &[u8]) -> Decrypted {
-        // The engine cap is checked before the entry lock below: `entry` holds the peer's shard
+        // The engine caps are checked before the entry lock below: `entry` holds the peer's shard
         // write lock across `new_session`, and `len` re-locks every shard — checking inside would
         // deadlock on the very first datagram. A peer that already has an engine is never refused
-        // for the cap; concurrent admissions can overshoot it by a few, which the sweep recovers.
-        if !self.sessions.contains_key(&peer) && self.sessions.len() >= MAX_ENGINES {
+        // for a cap; concurrent admissions can overshoot one by a few, which the sweep recovers.
+        // The un-handshaken cap exists on top of [`MAX_ENGINES`]: an engine that has not finished
+        // its handshake is allocated on the first flight, before any cookie is checked, so a
+        // forged-ClientHello flood would otherwise fill the table and lock out legitimate clients.
+        if !self.sessions.contains_key(&peer)
+            && (self.sessions.len() >= MAX_ENGINES || self.unhandshaken() >= MAX_UNHANDSHAKEN)
+        {
             if let Some(n) = self.full_throttle.note() {
                 tracing::warn!(
                     engines = MAX_ENGINES,
+                    unhandshaken = MAX_UNHANDSHAKEN,
                     dropped = n,
                     "DTLS: the engine table is full — new peers are refused until the idle sweep frees one"
                 );
@@ -141,7 +194,7 @@ impl PortCrypto for DtlsTerminator {
                 Ok(()) => session.handshaken = true,
                 Err(e) if e.code() == ErrorCode::WANT_READ || e.code() == ErrorCode::WANT_WRITE => {
                     return Decrypted {
-                        payload: None,
+                        records: Vec::new(),
                         to_peer: session.stream.get_mut().take_outbox(),
                     };
                 }
@@ -152,31 +205,35 @@ impl PortCrypto for DtlsTerminator {
                         tracing::warn!(errors = n, error = %e, "DTLS: dropped a peer's engine");
                     }
                     let to_peer = session.stream.get_mut().take_outbox();
+                    let id = session.id;
                     drop(session);
-                    self.sessions.remove(&peer);
+                    // Only this engine: a concurrent ClientHello for the same address may already
+                    // have installed its replacement.
+                    self.sessions.remove_if(&peer, |_, s| s.id == id);
                     return Decrypted {
-                        payload: None,
+                        records: Vec::new(),
                         to_peer,
                     };
                 }
             }
         }
-        // The application records the datagram(s) carried, until the inbox is empty or the peer closed.
-        let mut payload: Vec<u8> = Vec::new();
+        // The application records the datagram(s) carried, each on its own: a datagram with records
+        // A and B must reach the upstream as two datagrams, since the framed protocol behind the
+        // proxy reads one message per datagram. The loop ends when the inbox is empty or the peer
+        // closed.
+        let mut records: Vec<Vec<u8>> = Vec::new();
         let mut buffer = [0u8; MAX_RECORD];
         loop {
             match session.stream.ssl_read(&mut buffer) {
                 Ok(0) => {
                     // close_notify: the peer is done; our own close_notify is in the outbox.
                     let to_peer = session.stream.get_mut().take_outbox();
+                    let id = session.id;
                     drop(session);
-                    self.sessions.remove(&peer);
-                    return Decrypted {
-                        payload: payload.into_option(),
-                        to_peer,
-                    };
+                    self.sessions.remove_if(&peer, |_, s| s.id == id);
+                    return Decrypted { records, to_peer };
                 }
-                Ok(n) => payload.extend_from_slice(&buffer[..n]),
+                Ok(n) => records.push(buffer[..n].to_vec()),
                 Err(e) if e.code() == ErrorCode::WANT_READ || e.code() == ErrorCode::WANT_WRITE => {
                     break;
                 }
@@ -185,22 +242,27 @@ impl PortCrypto for DtlsTerminator {
                         tracing::warn!(errors = n, error = %e, "DTLS: dropped a peer's engine");
                     }
                     let to_peer = session.stream.get_mut().take_outbox();
+                    let id = session.id;
                     drop(session);
-                    self.sessions.remove(&peer);
-                    return Decrypted {
-                        payload: payload.into_option(),
-                        to_peer,
-                    };
+                    self.sessions.remove_if(&peer, |_, s| s.id == id);
+                    return Decrypted { records, to_peer };
                 }
             }
         }
         Decrypted {
-            payload: payload.into_option(),
+            records,
             to_peer: session.stream.get_mut().take_outbox(),
         }
     }
 
     fn encrypt(&self, peer: SocketAddr, payload: &[u8]) -> Vec<Vec<u8>> {
+        // A reply longer than a DTLS application record cannot be sealed at all: OpenSSL refuses
+        // the write, and treating that as a broken engine (and forgetting the peer) would also
+        // drop every later, perfectly legal reply. Drop this one datagram instead — it is
+        // at-most-once like every UDP datagram — and keep the engine.
+        if payload.len() > MAX_RECORD {
+            return Vec::new();
+        }
         let Some(mut session) = self.sessions.get_mut(&peer) else {
             return Vec::new();
         };
@@ -214,17 +276,46 @@ impl PortCrypto for DtlsTerminator {
             Ok(_) => session.stream.get_mut().take_outbox(),
             Err(_) => {
                 // The engine is broken or the peer closed it: forget the peer, it starts over.
+                // Only this engine — the guard was released above, and a concurrent ClientHello
+                // for the same address may already have installed a replacement.
+                let id = session.id;
                 drop(session);
-                self.sessions.remove(&peer);
+                self.sessions.remove_if(&peer, |_, s| s.id == id);
                 Vec::new()
             }
         }
     }
 
-    fn sweep(&self, idle: Duration) {
-        if let Some(cutoff) = Instant::now().checked_sub(idle) {
-            self.sessions.retain(|_, s| s.last_seen > cutoff);
-        }
+    fn sweep(&self, idle: Option<Duration>) {
+        let now = Instant::now();
+        // A handshaken engine lives as long as the site's idle timeout says (`0` = never: the
+        // operator chose to keep quiet sessions, engines included). An un-handshaken engine is a
+        // half-open address, not a session: it always lives at most [`UNHANDSHAKEN_IDLE`], so a
+        // flood of forged first flights cannot pin the table.
+        let handshaken_cutoff = idle.and_then(|d| now.checked_sub(d));
+        let unhandshaken_cutoff = now.checked_sub(UNHANDSHAKEN_IDLE);
+        self.sessions.retain(|_, s| {
+            let cutoff = if s.handshaken {
+                match handshaken_cutoff {
+                    Some(c) => c,
+                    None => return true,
+                }
+            } else {
+                match unhandshaken_cutoff {
+                    Some(c) => c,
+                    None => return true,
+                }
+            };
+            s.last_seen > cutoff
+        });
+    }
+}
+
+impl DtlsTerminator {
+    /// How many engines have not finished their handshake (the cap check reads this before it
+    /// allocates; the walk is bounded by [`MAX_ENGINES`]).
+    fn unhandshaken(&self) -> usize {
+        self.sessions.iter().filter(|s| !s.handshaken).count()
     }
 }
 
@@ -312,21 +403,6 @@ fn cookie_of(secret: &[u8; COOKIE_SECRET_LEN], peer: &SocketAddr) -> [u8; COOKIE
     let mut cookie = [0u8; COOKIE_LEN];
     cookie.copy_from_slice(&mac[..COOKIE_LEN]);
     cookie
-}
-
-/// The decrypted payload, if the datagram carried one (an empty read is not an app datagram).
-trait IntoOption {
-    fn into_option(self) -> Option<Vec<u8>>;
-}
-
-impl IntoOption for Vec<u8> {
-    fn into_option(self) -> Option<Vec<u8>> {
-        if self.is_empty() {
-            None
-        } else {
-            Some(self)
-        }
-    }
 }
 
 /// The in-memory wire one engine rides: whole datagrams in, whole records out. A `read` hands over a
@@ -486,7 +562,7 @@ mod tests {
             for datagram in client.stream.get_mut().take_outbox() {
                 progressed = true;
                 let Decrypted {
-                    payload: _,
+                    records: _,
                     to_peer,
                 } = server.decrypt(peer, &datagram);
                 for back in to_peer {
@@ -528,9 +604,9 @@ mod tests {
         client.stream.ssl_write(b"client query").unwrap();
         let mut got = None;
         for datagram in client.stream.get_mut().take_outbox() {
-            let Decrypted { payload, to_peer } = server.decrypt(peer, &datagram);
+            let Decrypted { records, to_peer } = server.decrypt(peer, &datagram);
             assert!(to_peer.is_empty(), "an established session answers nothing");
-            if let Some(p) = payload {
+            if let Some(p) = records.into_iter().next() {
                 got = Some(p);
             }
         }
@@ -557,9 +633,9 @@ mod tests {
         let server = terminator();
         let peer = peer();
         // Bytes that do not even look like a DTLS record header are silently discarded (OpenSSL
-        // dumps the record and waits): no payload, no answer, engine unharmed.
+        // dumps the record and waits): no records, no answer, engine unharmed.
         let discarded = server.decrypt(peer, b"this is not dtls");
-        assert!(discarded.payload.is_none());
+        assert!(discarded.records.is_empty());
         assert!(discarded.to_peer.is_empty());
 
         let mut client = Client::new(&client_context());
@@ -579,7 +655,7 @@ mod tests {
         broken.extend_from_slice(&4u16.to_be_bytes()); // length
         broken.extend_from_slice(&[0xFF, 0, 0, 0]); // an unknown handshake message
         let answered = server.decrypt(peer, &broken);
-        assert!(answered.payload.is_none());
+        assert!(answered.records.is_empty());
         assert!(
             !answered.to_peer.is_empty(),
             "the engine answered with an alert"
@@ -598,12 +674,27 @@ mod tests {
         let mut client = Client::new(&client_context());
         pump(&server, peer, &mut client);
 
-        server.sweep(Duration::from_secs(3600));
+        server.sweep(Some(Duration::from_secs(3600)));
         assert!(!server.encrypt(peer, b"still here").is_empty());
 
         std::thread::sleep(Duration::from_millis(15));
-        server.sweep(Duration::from_millis(10));
+        server.sweep(Some(Duration::from_millis(10)));
         assert!(server.encrypt(peer, b"swept").is_empty());
+    }
+
+    #[test]
+    fn a_site_without_an_idle_timeout_keeps_its_handshaken_engines() {
+        let server = terminator();
+        let peer = peer();
+        let mut client = Client::new(&client_context());
+        pump(&server, peer, &mut client);
+
+        // `idleTimeoutSecs: 0` is "never": a quiet but handshaken peer keeps its engine.
+        server.sweep(None);
+        assert!(
+            !server.encrypt(peer, b"still here").is_empty(),
+            "a handshaken engine outlives a sweep with no idle timeout"
+        );
     }
 
     #[test]
@@ -652,18 +743,17 @@ mod tests {
     #[test]
     fn a_peer_over_the_engine_cap_gets_no_engine() {
         let server = terminator();
-        // Fill the table to the cap with engines that never finish their handshake (so the sweep
-        // of real traffic would not have freed them).
+        // Fill the table to the un-handshaken cap with engines that never finish their handshake
+        // (so neither sweep would have freed them): this is the cap a forged-ClientHello flood
+        // hits, and it is what shields the big table for real clients.
         let (cert, key) = self_signed();
         let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::dtls()).unwrap();
         builder.set_certificate(&cert).unwrap();
         builder.set_private_key(&key).unwrap();
         let ctx = builder.build().into_context();
-        for i in 0..MAX_ENGINES {
+        for i in 0..MAX_UNHANDSHAKEN * 2 {
             let peer: SocketAddr =
-                SocketAddr::from(([10, 0, 0, (i % 250) as u8 + 1], 40000 + (i % 20000) as u16));
-            // Two addresses can collide across i; a duplicate insert would replace, leaving the
-            // table one short — redo the last one until the table is exactly full.
+                SocketAddr::from(([10, 0, 0, (i % 250) as u8 + 1], 40000 + i as u16));
             if server.sessions.contains_key(&peer) {
                 continue;
             }
@@ -675,48 +765,38 @@ mod tests {
                     stream: SslStream::new(ssl, Channel::default()).unwrap(),
                     handshaken: false,
                     last_seen: Instant::now(),
+                    id: 0,
                 },
             );
-            if server.sessions.len() >= MAX_ENGINES {
+            if server.unhandshaken() >= MAX_UNHANDSHAKEN {
                 break;
             }
         }
-        assert_eq!(server.sessions.len(), MAX_ENGINES);
+        assert_eq!(server.unhandshaken(), MAX_UNHANDSHAKEN);
 
-        // One more peer: refused, nothing created, nothing answered.
+        // One more peer: refused by the un-handshaken cap, nothing created, nothing answered.
         let extra: SocketAddr = "10.1.1.1:44444".parse().unwrap();
         let out = server.decrypt(extra, b"any datagram");
-        assert!(out.payload.is_none());
+        assert!(out.records.is_empty());
         assert!(out.to_peer.is_empty());
         assert!(
             !server.sessions.contains_key(&extra),
             "no engine over the cap"
         );
-        assert_eq!(server.sessions.len(), MAX_ENGINES);
+        assert_eq!(server.unhandshaken(), MAX_UNHANDSHAKEN);
 
-        // A peer already in the table is served as before (the cap is for new peers only): its
-        // engine takes the datagram and stays — nonsense bytes are discarded, the handshake only
-        // waits for a real ClientHello.
+        // A handshaken engine does not count toward the un-handshaken cap: flip one, and the next
+        // new peer is admitted even though the table still holds the cap's worth of engines.
         let held = *server.sessions.iter().next().unwrap().key();
-        let out = server.decrypt(held, b"garbage for the held engine");
-        assert!(out.payload.is_none());
-        assert!(out.to_peer.is_empty());
+        server.sessions.get_mut(&held).unwrap().handshaken = true;
+        let out = server.decrypt(extra, b"any datagram");
         assert!(
-            server.sessions.contains_key(&held),
-            "the held engine was served, not refused for the cap"
+            server.sessions.contains_key(&extra),
+            "a new peer is admitted once an engine settles"
         );
-        assert_eq!(server.sessions.len(), MAX_ENGINES);
-
-        // With a slot freed, the refused peer is admitted.
-        server.sessions.remove(&held);
-        let out = server.decrypt(extra, b"the datagram again");
         assert!(
             out.to_peer.is_empty(),
             "a fresh engine answers only the handshake"
-        );
-        assert!(
-            server.sessions.contains_key(&extra),
-            "a freed slot admits the peer again"
         );
     }
 }

@@ -57,9 +57,11 @@ pub(super) fn register_udp_proxy_services(
         // The DTLS terminator is built here, synchronously, so a bad certificate or key pair fails
         // the start-up with a clear error, as a busy port does. Validation refuses a `dtls` block
         // without cert and key; the check here is the second guard, so the port cannot come up
-        // plaintext.
+        // plaintext. Every port of the claim then gets its own terminator: the engine map is keyed
+        // by the wire peer alone, so two ports of a range sharing one map would run a client's two
+        // DTLS associations into one SSL object. The certificate context is shared between them.
         #[cfg(feature = "udp-dtls")]
-        let crypto: Option<std::sync::Arc<dyn conduit_udp::crypto::PortCrypto>> = match &udp_cfg
+        let dtls_proto: Option<std::sync::Arc<conduit_udp::dtls::DtlsTerminator>> = match &udp_cfg
             .dtls
         {
             None => None,
@@ -73,21 +75,35 @@ pub(super) fn register_udp_proxy_services(
                 Some(conduit_udp::dtls::DtlsTerminator::new(cert, key)?)
             }
         };
-        #[cfg(not(feature = "udp-dtls"))]
-        let crypto: Option<std::sync::Arc<dyn conduit_udp::crypto::PortCrypto>> = None;
-        // The session caps and the per-IP rate limit are site-wide: one shared table and limiter for every
-        // port of the claim, so a range of ports does not multiply them.
+        #[cfg(feature = "udp-dtls")]
+        let mut dtls_first_port = true;
+        // The session caps and the per-IP rate limit are site-wide: one shared cap set and limiter for
+        // every port of the claim, so a range of ports does not multiply them. The session table itself
+        // is per port: a client that sends to two ports of a range is two sessions, each pinned to its
+        // own port's target and answered from that port's socket.
         let shared = SiteShared::new(udp_cfg);
         for port in claim.ports() {
             let socket = std::net::UdpSocket::bind(("0.0.0.0", port)).map_err(|e| {
                 anyhow::anyhow!("failed to bind UDP port {port} for a udp site: {e}")
             })?;
+            #[cfg(feature = "udp-dtls")]
+            let crypto: Option<std::sync::Arc<dyn conduit_udp::crypto::PortCrypto>> =
+                match (&dtls_proto, dtls_first_port) {
+                    (None, _) => None,
+                    (Some(first), true) => {
+                        dtls_first_port = false;
+                        Some(std::sync::Arc::clone(first) as _)
+                    }
+                    (Some(first), false) => Some(std::sync::Arc::new(first.share_context()) as _),
+                };
+            #[cfg(not(feature = "udp-dtls"))]
+            let crypto: Option<std::sync::Arc<dyn conduit_udp::crypto::PortCrypto>> = None;
             let spec = Arc::new(PortSpec::with_shared(
                 site_index,
                 port,
                 udp_cfg,
                 proxy_policy.clone(),
-                crypto.clone(),
+                crypto,
                 &shared,
             ));
             bindings.push(PortBinding {
