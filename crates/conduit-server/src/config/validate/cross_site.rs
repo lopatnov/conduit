@@ -106,6 +106,13 @@ fn tcp_claims(config: &AppConfig) -> Vec<(SitePort, usize)> {
         .collect()
 }
 
+/// The ports a `udp` site claims — its whole range, or its one port (80 when it names none), as the
+/// builder binds it.
+#[cfg(feature = "udp")]
+pub(super) fn udp_claim(site: &SiteConfig) -> SitePort {
+    site.port.unwrap_or_else(|| SitePort::single(80))
+}
+
 fn check_tcp_site_port_conflicts(
     i: usize,
     claim: SitePort,
@@ -170,15 +177,26 @@ pub(super) fn validate_no_duplicate_host_port(
     config: &AppConfig,
     errors: &mut Vec<ValidationError>,
 ) {
-    // Ports claimed by TCP proxy sites — TCP binds the OS ports regardless of host, so no other site
-    // (HTTP or TCP) may use a port inside a claimed range.
+    // Ports claimed by TCP proxy sites — TCP binds the OS ports regardless of host, so no other TCP
+    // or HTTP site may use a port inside a claimed range. A `udp` site binds a UDP socket, which is
+    // a different OS port space: it may share a port *number* with a TCP or HTTP site (the HTTP/3
+    // shape — HTTP/2 on TCP 443, QUIC on UDP 443) and is checked against other UDP sites only, whose
+    // sockets would really collide on the bind.
     let mut tcp_claims: Vec<(SitePort, usize)> = Vec::new();
     let mut seen: BTreeMap<(String, u16), usize> = BTreeMap::new();
+    #[cfg(feature = "udp")]
+    let mut udp_claims: Vec<(SitePort, usize)> = Vec::new();
 
     for (i, site) in config.sites.iter().enumerate() {
         if site.tcp.is_some() {
             check_tcp_site_port_conflicts(i, tcp_claim(site), &tcp_claims, &seen, errors);
             tcp_claims.push((tcp_claim(site), i));
+        } else if cfg!(feature = "udp") && site.udp.is_some() {
+            #[cfg(feature = "udp")]
+            {
+                check_udp_site_port_conflicts(i, udp_claim(site), &udp_claims, errors);
+                udp_claims.push((udp_claim(site), i));
+            }
         } else {
             check_http_site_port_conflicts(
                 i,
@@ -192,17 +210,44 @@ pub(super) fn validate_no_duplicate_host_port(
     }
 }
 
-/// Sites that share a port share its listener, and the PROXY protocol is read before the site is known (before TLS or HTTP
-/// parsing), so they must agree on it: one with `proxyProtocol` and one without, or two different blocks, could not both
-/// be honoured (issues #42 and #757).
+/// A `udp` site's UDP socket collides only with another `udp` site's: refuse overlapping claims
+/// (a range against a range or a single port) at validation, as the bind would at start-up.
+#[cfg(feature = "udp")]
+fn check_udp_site_port_conflicts(
+    i: usize,
+    claim: SitePort,
+    claims: &[(SitePort, usize)],
+    errors: &mut Vec<ValidationError>,
+) {
+    for (prev, j) in claims {
+        if prev.overlaps(claim) {
+            let detail = if prev.is_range() || claim.is_range() {
+                format!(" (port {prev})")
+            } else {
+                String::new()
+            };
+            errors.push(ValidationError::new(
+                format!("sites[{i}].port"),
+                format!("Port {claim} is already used by a UDP proxy site at sites[{j}]{detail}"),
+            ));
+        }
+    }
+}
+
+/// HTTP and TLS sites that share a port share its listener, and the PROXY protocol is read before the
+/// site is known (before TLS or HTTP parsing), so they must agree on it: one with `proxyProtocol` and
+/// one without, or two different blocks, could not both be honoured (issue #42). A `udp` site is
+/// skipped: its UDP socket never shares a listener with an HTTP site (sharing a port *number* is the
+/// HTTP/3 shape), two `udp` sites on one port are refused as an overlap, and a `udp` site reads its
+/// policy from the site itself, per datagram (#757).
 pub(super) fn validate_proxy_protocol_per_port(
     config: &AppConfig,
     errors: &mut Vec<ValidationError>,
 ) {
     let mut first: HashMap<u16, usize> = HashMap::new();
     for (i, site) in config.sites.iter().enumerate() {
-        if site.tcp.is_some() {
-            continue; // a tcp port is exclusive to its site (checked above)
+        if site.tcp.is_some() || site.udp.is_some() {
+            continue; // a tcp port is exclusive to its site (checked above); a udp site has its own socket
         }
         let port = effective_port(site);
         let Some(&j) = first.get(&port) else {

@@ -96,6 +96,68 @@ fn duplicate_host_port_detected() {
     assert!(e[0].message.contains("Duplicate"), "got: {}", e[0].message);
 }
 
+/// A `udp` site binds a UDP socket — a different OS port space from the TCP sockets of HTTP and
+/// `tcp` sites — so it may share a port *number* with them. That is the HTTP/3 shape: HTTP/2 on
+/// TCP 443, QUIC on UDP 443.
+#[test]
+fn a_udp_site_may_share_a_port_number_with_a_tcp_or_http_site() {
+    assert!(errs(
+        r#"[
+            { "port": 443, "proxy": { "/": { "targets": ["http://app.internal:8000"] } } },
+            { "port": 443, "udp": { "targets": ["quic.internal:443"] } }
+        ]"#
+    )
+    .is_empty());
+    assert!(errs(
+        r#"[
+            { "port": 443, "tcp": { "targets": ["quic.internal:443"] } },
+            { "port": 443, "udp": { "targets": ["quic2.internal:443"] } }
+        ]"#
+    )
+    .is_empty());
+}
+
+/// Two `udp` sites bind real UDP sockets: overlapping claims collide on the bind, so they are
+/// refused at validation — a range against a range or a single port, and two sites on one port.
+#[test]
+fn overlapping_udp_sites_are_refused() {
+    let e = errs(
+        r#"[
+            { "port": "5000-5010", "udp": { "targets": ["game.internal:5000"] } },
+            { "port": 5003, "udp": { "targets": ["game2.internal:5003"] } }
+        ]"#,
+    );
+    assert_eq!(e.len(), 1, "got: {e:?}");
+    assert!(
+        e[0].message.contains("already used by a UDP proxy site"),
+        "got: {}",
+        e[0].message
+    );
+
+    let e = errs(
+        r#"[
+            { "port": 443, "udp": { "targets": ["quic.internal:443"] } },
+            { "port": 443, "udp": { "targets": ["quic2.internal:443"] } }
+        ]"#,
+    );
+    assert_eq!(e.len(), 1, "got: {e:?}");
+}
+
+/// A `udp` site never shares a listener with an HTTP site on the same port number (its own socket,
+/// its policy read per datagram), so it does not take part in the per-port proxyProtocol agreement.
+#[test]
+fn a_udp_site_does_not_take_part_in_the_proxy_protocol_per_port_agreement() {
+    assert!(errs(
+        r#"[
+            { "port": 443, "proxyProtocol": { "trustedSources": ["10.0.0.0/8"] },
+              "proxy": { "/": { "targets": ["http://app.internal:8000"] } } },
+            { "port": 443, "proxyProtocol": { "trustedSources": ["192.168.0.0/16"] },
+              "udp": { "targets": ["quic.internal:443"] } }
+        ]"#
+    )
+    .is_empty());
+}
+
 /// Regression test for the #226 fix: `global.workers: 0` used to be
 /// silently inert, but now reaches `ServerConf.threads` directly — must
 /// be rejected at validate-time rather than let the server start with
