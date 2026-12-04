@@ -240,6 +240,8 @@ fn reject_host_paths(spec: &serde_json::Value) -> Result<()> {
             &["tls", "ca"],
             &["tls", "clientAuth"],
             &["tls", "acme", "storage"],
+            &["udp", "dtls", "cert"],
+            &["udp", "dtls", "key"],
             &["logging", "file"],
             &["fallback", "file"],
         ] {
@@ -397,6 +399,8 @@ mod tests {
         "tls.ca",
         "tls.clientAuth",
         "tls.acme.storage",
+        "udp.dtls.cert",
+        "udp.dtls.key",
         "logging.file",
         "fallback.file",
         "fallback.byAccept.*.file",
