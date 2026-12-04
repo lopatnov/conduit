@@ -36,22 +36,48 @@ pub fn is_valid_ip_or_cidr(s: &str) -> bool {
     }
 }
 
+/// One address-or-network rule, parsed once and matched many times: the form a hot path should hold
+/// (`ipFilter` rules and the PROXY protocol's `trustedSources` are matched per request or per datagram,
+/// not per configuration load). [`Rule::parse`] accepts exactly the strings [`matches_rule`] accepts and
+/// [`Rule::matches`] answers exactly what [`matches_rule`] answers — the string form is a thin wrapper.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rule {
+    /// The address an exact rule names, or the network address of a CIDR rule.
+    addr: IpAddr,
+    /// The prefix of a CIDR rule; `None` for an exact address.
+    prefix: Option<u32>,
+}
+
+impl Rule {
+    /// Parse one rule: an address (`"203.0.113.5"`) or a network (`"10.0.0.0/8"`). `None` for a string
+    /// [`matches_rule`] would match nothing by (an unparsable address or prefix).
+    pub fn parse(rule: &str) -> Option<Self> {
+        if let Some((addr_s, prefix_s)) = rule.split_once('/') {
+            let prefix = prefix_s.parse::<u32>().ok()?;
+            let addr = addr_s.parse::<IpAddr>().ok()?;
+            return Some(Self {
+                addr,
+                prefix: Some(prefix),
+            });
+        }
+        Some(Self {
+            addr: rule.parse::<IpAddr>().ok()?,
+            prefix: None,
+        })
+    }
+
+    /// `true` when `ip` is the address the rule names or lies inside the network it names.
+    pub fn matches(&self, ip: &IpAddr) -> bool {
+        match self.prefix {
+            Some(prefix) => in_subnet(ip, &self.addr, prefix),
+            None => self.addr.to_canonical() == ip.to_canonical(),
+        }
+    }
+}
+
 /// `true` when `ip` is the address `rule` names or lies inside the network it names. An invalid rule matches nothing.
 pub fn matches_rule(ip: &IpAddr, rule: &str) -> bool {
-    if let Some((addr_s, prefix_s)) = rule.split_once('/') {
-        if let Ok(prefix) = prefix_s.parse::<u32>() {
-            if let Ok(net) = addr_s.parse::<IpAddr>() {
-                return in_subnet(ip, &net, prefix);
-            }
-        }
-        return false;
-    }
-    // Normalize both sides so an IPv4-mapped IPv6 address (e.g. from a
-    // trustProxy XFF chain) matches a plain IPv4 rule — mirrors the
-    // normalization `in_subnet` already does for the CIDR branch above.
-    rule.parse::<IpAddr>()
-        .map(|a| a.to_canonical() == ip.to_canonical())
-        .unwrap_or(false)
+    Rule::parse(rule).is_some_and(|r| r.matches(ip))
 }
 
 fn in_subnet(ip: &IpAddr, net: &IpAddr, prefix: u32) -> bool {
@@ -244,6 +270,36 @@ mod tests {
         assert!(!matches_rule(&ip, "not-an-ip/24"));
         // "1.2.3.4/abc" — prefix part fails to parse → false
         assert!(!matches_rule(&ip, "1.2.3.4/abc"));
+    }
+
+    #[test]
+    fn the_parsed_rule_answers_what_the_string_form_answers() {
+        let ip: IpAddr = "192.168.1.100".parse().unwrap();
+        let rule = Rule::parse("192.168.1.0/24").unwrap();
+        assert!(rule.matches(&ip));
+        assert!(matches_rule(&ip, "192.168.1.0/24"));
+        // An exact rule matches by canonical address, an invalid one parses to nothing at all.
+        assert!(Rule::parse("192.168.1.100").unwrap().matches(&ip));
+        assert!(!rule.matches(&"192.168.2.100".parse().unwrap()));
+        assert!(Rule::parse("not-an-ip/24").is_none());
+        assert!(Rule::parse("192.168.1.0/abc").is_none());
+        assert!(Rule::parse("").is_none());
+    }
+
+    #[test]
+    fn a_parsed_mapped_network_matches_the_way_the_string_form_does() {
+        // /120 is the IPv4 /24 inside the mapped network; both forms must agree on both spellings of the peer.
+        let rule = Rule::parse("::ffff:192.0.2.0/120").unwrap();
+        for peer in ["192.0.2.7", "::ffff:192.0.2.7"] {
+            let ip: IpAddr = peer.parse().unwrap();
+            assert!(rule.matches(&ip), "{peer}");
+            assert!(matches_rule(&ip, "::ffff:192.0.2.0/120"), "{peer}");
+        }
+        let ip: IpAddr = "192.0.2.8".parse().unwrap();
+        assert!(!rule.matches(&ip));
+        // A mapped network shorter than /96 matches nothing, as the string form refuses to widen it.
+        let short = Rule::parse("::ffff:10.0.0.0/8").unwrap();
+        assert!(!short.matches(&"10.1.2.3".parse().unwrap()));
     }
 
     #[test]
