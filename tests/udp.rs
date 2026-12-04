@@ -103,7 +103,9 @@ static START_SERVER: Mutex<()> = Mutex::new(());
 /// A config with one `udp` site on `udp_port`, relaying to `upstream`, with `extra` merged into the
 /// site's `udp` block.
 fn start_udp_site(upstream: &SocketAddr, extra: serde_json::Value) -> (common::TestServer, u16) {
-    let _serial = START_SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = START_SERVER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let udp_port = common::free_port();
     let admin_port = common::free_port();
     let mut udp = json!({
@@ -128,7 +130,9 @@ fn start_udp_range(
     upstream: &SocketAddr,
     extra: serde_json::Value,
 ) -> (common::TestServer, [u16; 2]) {
-    let _serial = START_SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = START_SERVER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Find two adjacent free ports (a free TCP port is almost always a free UDP port too; verify
     // both with a bind so the test never depends on "almost").
     let first = (0..50)
@@ -326,7 +330,9 @@ fn rate_limit_per_ip_drops_the_burst_over_the_rate() {
 #[test]
 fn a_proxy_protocol_header_from_a_trusted_source_is_believed_and_others_are_dropped() {
     let upstream = spawn_echo_upstream();
-    let _serial = START_SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = START_SERVER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let admin_port = common::free_port();
     let udp_port = common::free_port();
     let config = json!({
@@ -628,7 +634,9 @@ mod dtls_end_to_end {
         key: &std::path::Path,
     ) -> (common::TestServer, u16, EchoUpstream) {
         let upstream = spawn_echo_upstream();
-        let _serial = START_SERVER.lock().unwrap_or_else(|e| e.into_inner());
+        let _serial = START_SERVER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let udp_port = common::free_port();
         let admin_port = common::free_port();
         let config = json!({
