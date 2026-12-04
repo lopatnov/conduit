@@ -710,8 +710,9 @@ healthCheck: true
 
 Changing the config does not mean restarting the server: edit the file, run `conduit validate`, then
 `conduit reload`. Most settings apply live, without dropping connections. Settings that need a
-restart (the port, certificate files, `global.workers`, `global.admin.bind`,
-`global.shutdownTimeoutSecs`) are refused by reload with a 400 that names the field.
+restart (a port that appears or disappears, certificate files, `global.workers`, `global.admin.bind`,
+`global.shutdownTimeoutSecs`, and adding, removing or changing a `tcp` or `udp` site) are refused by
+reload with a 400 that names the field.
 
 ### Admin API
 
@@ -782,12 +783,15 @@ proxy fairly.
 
 ## Limits you should know about
 
-- **HTTP/3 (QUIC) is not supported.** Clients connect over HTTP/1.1 and HTTP/2; HTTP/3 depends on
-  support in Pingora.
+- **HTTP/3 (QUIC) is not terminated.** The HTTP side speaks HTTP/1.1 and HTTP/2; terminating HTTP/3
+  depends on support in Pingora. A `udp` site still relays QUIC datagrams, so an HTTP/3 backend is
+  reachable end to end: put a `udp` site on the QUIC port next to the HTTP site and let the backend's
+  `Alt-Svc: h3=":443"` header point browsers at it (see [HTTP/3 (QUIC)](docs/protocols.md#http3-quic)).
 - **TLS versions and cipher suites are not configurable.** `tls.versions` and `tls.ciphers` are
   rejected by `conduit validate` because the TLS layer offers no way to apply them.
-- **Some settings need a restart:** `port`, `tls.cert` / `tls.key`, `proxyProtocol` listener policies,
-  `workers`, `global.shutdownTimeoutSecs` and `global.admin.bind`. Other settings reload in place.
+- **Some settings need a restart:** `port`, `tls.cert` / `tls.key`, `proxyProtocol` policies,
+  `workers`, `global.shutdownTimeoutSecs`, `global.admin.bind`, and adding, removing or changing a
+  `tcp` or `udp` site. Other settings reload in place.
 - **Certificates are loaded at start.** ACME renewals and files written through the Admin API
   reach the disk but are only served after a restart, so restart before the loaded certificate
   expires.
