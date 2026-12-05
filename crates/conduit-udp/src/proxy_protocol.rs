@@ -68,10 +68,7 @@ pub fn parse_datagram(buf: &[u8], max: usize) -> Result<ParsedDatagram<'_>, Erro
     }
     let header = parse_endpoints(prefix.family, prefix.protocol, &buf[16..prefix.total])
         .map_err(v2_error)?;
-    Ok(ParsedDatagram {
-        header,
-        payload,
-    })
+    Ok(ParsedDatagram { header, payload })
 }
 
 /// Map the shared v2 checks onto this module's error shape (the transport-specific refusals above never

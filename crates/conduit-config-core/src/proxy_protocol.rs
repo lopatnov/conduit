@@ -202,7 +202,10 @@ mod tests {
     #[test]
     fn a_prefix_that_breaks_the_spec_is_refused() {
         // Not the signature at all.
-        assert_eq!(parse_prefix(b"GET / HTTP/1.1\r\n", 4096), Err(V2Error::NotV2));
+        assert_eq!(
+            parse_prefix(b"GET / HTTP/1.1\r\n", 4096),
+            Err(V2Error::NotV2)
+        );
         // A version other than 2, a command other than LOCAL or PROXY.
         let mut wrong_version = prefix(1, 0x12, 12);
         wrong_version[12] = 0x10 | 1;
