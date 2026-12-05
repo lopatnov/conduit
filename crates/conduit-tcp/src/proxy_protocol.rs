@@ -393,16 +393,16 @@ mod tests {
     #[test]
     fn v1_rejects_malformed_fields() {
         for bad in [
-            &b"PROXY TCP4 1.2.3.4 5.6.7.8 1\r\n"[..], // a field missing
-            b"PROXY TCP4 1.2.3.4 5.6.7.8 1 2 3\r\n",  // a field too many
-            b"PROXY TCP4 1.2.3.4  5.6.7.8 1 2\r\n",   // double space
-            b"PROXY TCP4 ::1 5.6.7.8 1 2\r\n",        // family mismatch
-            b"PROXY TCP6 1.2.3.4 5.6.7.8 1 2\r\n",    // family mismatch
-            b"PROXY UDP4 1.2.3.4 5.6.7.8 1 2\r\n",    // not TCP
+            &b"PROXY TCP4 1.2.3.4 5.6.7.8 1\r\n"[..],  // a field missing
+            b"PROXY TCP4 1.2.3.4 5.6.7.8 1 2 3\r\n",   // a field too many
+            b"PROXY TCP4 1.2.3.4  5.6.7.8 1 2\r\n",    // double space
+            b"PROXY TCP4 ::1 5.6.7.8 1 2\r\n",         // family mismatch
+            b"PROXY TCP6 1.2.3.4 5.6.7.8 1 2\r\n",     // family mismatch
+            b"PROXY UDP4 1.2.3.4 5.6.7.8 1 2\r\n",     // not TCP
             b"PROXY TCP4 1.2.3.4 5.6.7.8 65536 2\r\n", // port too large
-            b"PROXY TCP4 1.2.3.4 5.6.7.8 +1 2\r\n",   // a sign
-            b"PROXY TCP4 1.2.3.4 5.6.7.8 01 2\r\n",   // a leading zero
-            b"PROXY TCP4 1.2.3.4 5.6.7.8 -1 2\r\n",   // negative
+            b"PROXY TCP4 1.2.3.4 5.6.7.8 +1 2\r\n",    // a sign
+            b"PROXY TCP4 1.2.3.4 5.6.7.8 01 2\r\n",    // a leading zero
+            b"PROXY TCP4 1.2.3.4 5.6.7.8 -1 2\r\n",    // negative
             b"PROXY TCP4 1.2.3.4 5.6.7.8 1 2\n", // LF only: never ends the line, so it is read until the cap
         ] {
             assert!(
