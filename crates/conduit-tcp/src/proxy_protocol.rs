@@ -24,7 +24,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
-use conduit_config_core::proxy_protocol::{parse_endpoints, parse_prefix, V2Error};
+use conduit_config_core::proxy_protocol::{canonical, parse_endpoints, parse_prefix, V2Error};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub use conduit_config_core::proxy_protocol::{Header, V2_SIGNATURE};
