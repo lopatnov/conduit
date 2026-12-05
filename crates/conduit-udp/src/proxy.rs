@@ -53,7 +53,7 @@ pub const MAX_DATAGRAM: usize = 65535;
 /// How often the per-IP rate-limit buckets are swept for clients that went away.
 const RATE_LIMIT_SWEEP: Duration = Duration::from_secs(60);
 
-// ── Counters ───────────────────────────────────────────────────────────────────────────────────────────────
+// ── Counters ───────────────────────────────────────────────────────────────
 
 /// What one port counted since it started (the log lines and the tests read these; a metrics surface is a
 /// follow-up — the HTTP counters live in `conduit-metrics`).
