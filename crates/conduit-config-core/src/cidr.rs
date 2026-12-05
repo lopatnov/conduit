@@ -295,7 +295,8 @@ mod tests {
             assert!(rule.matches(&ip), "{peer}");
             assert!(matches_rule(&ip, "::ffff:192.0.2.0/120"), "{peer}");
         }
-        let ip: IpAddr = "192.0.2.8".parse().unwrap();
+        // 192.0.3.8 is a different /24, so it is outside ::ffff:192.0.2.0/120.
+        let ip: IpAddr = "192.0.3.8".parse().unwrap();
         assert!(!rule.matches(&ip));
         // A mapped network shorter than /96 matches nothing, as the string form refuses to widen it.
         let short = Rule::parse("::ffff:10.0.0.0/8").unwrap();

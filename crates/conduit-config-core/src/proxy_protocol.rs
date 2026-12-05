@@ -42,6 +42,7 @@ pub enum V2Error {
 /// The fields of the fixed 16-byte v2 prefix that a transport's own rule reads: the command
 /// (`0` = `LOCAL`, `1` = `PROXY`), the address family and transport nibbles, and the header's whole
 /// length (`16 + declared`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct V2Prefix {
     pub command: u8,
     pub family: u8,
