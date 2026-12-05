@@ -76,13 +76,13 @@ crates_of() { # crates_of DIR PROFILE-ARGS...
 # ---- 1. leak -------------------------------------------------------------------------------------------------
 if ! skipped leak; then
   leak_ok=1
-  for features in static static-server upload tcp; do
+  for features in static static-server upload tcp udp; do
     crates=$(cargo tree -p lopatnov-conduit --no-default-features --features "$features" -e normal --prefix none | sed 's/ v.*//' | sort -u)
     if ! printf '%s\n' "$crates" | grep -x 'lopatnov-conduit' >/dev/null; then leak_ok=0; say "  no usable crate list for $features"; continue; fi
     leaked=$(printf '%s\n' "$crates" | grep -xE 'hmac|sha2|reqwest|tower-http|url|idna|icu_.*' || [ "$?" -eq 1 ])
     if [ -n "$leaked" ]; then leak_ok=0; say "  $features leaked: $leaked"; fi
   done
-  result "leak check (static, static-server, upload, tcp)" "$([ $leak_ok = 1 ] && echo PASS || echo FAIL)"
+  result "leak check (static, static-server, upload, tcp, udp)" "$([ $leak_ok = 1 ] && echo PASS || echo FAIL)"
 fi
 
 # ---- baseline worktree (deps, lists) ------------------------------------------------------------------------------
@@ -215,7 +215,7 @@ if ! skipped goldens; then
   golden gateway --no-default-features --features gateway
   golden redis-cache --no-default-features --features proxy,redis,cache
   golden consumers-jwt --no-default-features --features consumers,jwt
-  FEATS=proxy,compression,static,hotreload,jwt,consumers,forward-auth,rhai,wasm,ext-proc,tcp,upload,redis,cache,acme,fault-injection,otlp
+  FEATS=proxy,compression,static,hotreload,jwt,consumers,forward-auth,rhai,wasm,ext-proc,tcp,upload,udp,redis,cache,acme,fault-injection,otlp
   if cargo hack test -p lopatnov-conduit --lib --each-feature --keep-going --include-features "$FEATS" -- golden >"$OUT/golden-each.log" 2>&1 </dev/null
   then result "golden [each feature]" PASS "$(grep -c '^info: running' "$OUT/golden-each.log") combinations"
   else result "golden [each feature]" FAIL "see $OUT/golden-each.log"; fi

@@ -65,6 +65,8 @@ proxy. Add features with `--features`:
 | `wasm`          | WebAssembly plugin middleware (`type: "wasm"`) via Wasmtime                |
 | `ext-proc`      | External processor over gRPC (`type: "ext_proc"`, Envoy's protocol)        |
 | `tcp`           | Raw TCP proxy mode (`type: "tcp"` site)                                    |
+| `udp`           | UDP datagram proxy mode (`udp:` site config)                               |
+| `udp-dtls`      | DTLS termination on a `udp` site (`udp.dtls:` site config); rides on OpenSSL, not part of `full` |
 | `upload`        | Multipart file upload handler (`upload:` site config)                      |
 | `redis`         | Redis-backed rate limiting and caching                                     |
 | `cache`         | Response caching (`proxy.*.cache`); implies `proxy`                        |

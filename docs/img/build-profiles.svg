@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 470" role="img" aria-labelledby="t d">
   <title id="t">Choose your build</title>
-  <desc id="d">Four build layers, each including the ones below it. Always on: routing, TLS, filters, basic auth, metrics and the Admin API. Default adds reverse proxy, static files, compression and browser live reload. Standard adds JWT, consumers, forward auth, caching and ACME. Full adds scripting, WebAssembly, TCP proxy, upload, Redis, disk cache, fault injection, OpenTelemetry and Kubernetes. npm installs full, release archives and Docker offer full, standard, gateway and static, and cargo install builds the default or any feature set you name.</desc>
+  <desc id="d">Four build layers, each including the ones below it. Always on: routing, TLS, filters, basic auth, metrics and the Admin API. Default adds reverse proxy, static files, compression and browser live reload. Standard adds JWT, consumers, forward auth, caching and ACME. Full adds scripting, WebAssembly, TCP and UDP proxy, upload, Redis, disk cache, fault injection, OpenTelemetry and Kubernetes. npm installs full, release archives and Docker offer full, standard, gateway and static, and cargo install builds the default or any feature set you name.</desc>
   <defs>
     <marker id="ar" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="var(--muted)"/></marker>
     <marker id="ar-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="var(--blue)"/></marker>
@@ -57,7 +57,7 @@ text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fil
   <g class="purple"><rect class="acc" x="64" y="32" width="4" height="72" rx="2"/></g>
   <text x="86" y="52" class="h">Full</text>
   <g class="purple"><text class="cap" x="562" y="50" text-anchor="end">ADDS</text></g>
-  <text x="86" y="76" class="m">Rhai scripts, WebAssembly plugins, TCP proxy, file upload, Redis,</text>
+  <text x="86" y="76" class="m">Rhai scripts, WebAssembly plugins, TCP/UDP proxy, file upload, Redis,</text>
   <text x="86" y="93" class="m">disk cache, fault injection, OpenTelemetry, Kubernetes provider</text>
   <g class="orange"><rect class="soft" x="64" y="128" width="516" height="96" rx="12"/></g>
   <g class="orange"><rect class="acc" x="64" y="140" width="4" height="72" rx="2"/></g>

@@ -142,15 +142,16 @@ jobs:
           key: features-all
         continue-on-error: true
 
-      # The root, the request pipeline (`conduit-runtime`, #145), the Admin API (`conduit-admin`, #146) and the server
-      # bootstrap/CLI dispatch (`conduit-server`/`conduit-cli`, #147) are named together: a package named only by the
+      # The root, the request pipeline (`conduit-runtime`, #145), the Admin API (`conduit-admin`, #146), the server
+      # bootstrap/CLI dispatch (`conduit-server`/`conduit-cli`, #147) and the UDP datagram proxy (`conduit-udp`,
+      # #757) are named together: a package named only by the
       # root's `--features` would not run its own tests, and the admin crate's `cache` tests (the purge endpoint)
       # exist only when the root's `cache` feature reaches it.
       - name: clippy (all features)
-        run: cargo clippy -p lopatnov-conduit -p lopatnov-conduit-runtime -p lopatnov-conduit-admin -p lopatnov-conduit-server -p lopatnov-conduit-cli --features full --tests -- -D warnings
+        run: cargo clippy -p lopatnov-conduit -p lopatnov-conduit-runtime -p lopatnov-conduit-admin -p lopatnov-conduit-server -p lopatnov-conduit-cli -p lopatnov-conduit-udp --features full --tests -- -D warnings
 
       - name: test (all features)
-        run: cargo test -p lopatnov-conduit -p lopatnov-conduit-runtime -p lopatnov-conduit-admin -p lopatnov-conduit-server -p lopatnov-conduit-cli --features full
+        run: cargo test -p lopatnov-conduit -p lopatnov-conduit-runtime -p lopatnov-conduit-admin -p lopatnov-conduit-server -p lopatnov-conduit-cli -p lopatnov-conduit-udp --features full
 
   # ── Build + test with the `standard` feature bundle ──────────────────────────
   # Matches the feature set shipped in release.yml's `-standard` binaries and
@@ -1128,7 +1129,7 @@ jobs:
       # keeps that gating honest -- a test that needs a proxy but is not gated
       # fails here instead of only for someone who hand-picks these features.
       - name: Integration tests, static-server + auth/scripting features without proxy
-        run: cargo test -p lopatnov-conduit -p lopatnov-conduit-runtime --no-default-features --features static-server,jwt,consumers,forward-auth,rhai,fault-injection,upload,tcp --tests
+        run: cargo test -p lopatnov-conduit -p lopatnov-conduit-runtime -p lopatnov-conduit-udp --no-default-features --features static-server,jwt,consumers,forward-auth,rhai,fault-injection,upload,tcp,udp --tests
 
       # The property #144 exists for: a build without `proxy` must not carry
       # proxy-only dependencies: the sticky-session stack (`hmac`, `sha2`), the
@@ -1145,14 +1146,14 @@ jobs:
       #
       # Checked for every feature set that must stay free of them: `static` and
       # `static-server` (the two ways to keep serving files without `proxy`) and
-      # `upload` and `tcp` (features that are served or used without a reverse
+      # `upload`, `tcp` and `udp` (features that are served or used without a reverse
       # proxy and must not drag the proxy stack back in). `jwt`, `forward-auth`
       # and `cache` are deliberately absent: they legitimately bring `reqwest`,
       # `url` and `tower-http` back (and `cache` implies `proxy`).
-      - name: Dependency leak check, --no-default-features with static / static-server / upload / tcp
+      - name: Dependency leak check, --no-default-features with static / static-server / upload / tcp / udp
         run: |
           set -euo pipefail
-          for features in static static-server upload tcp; do
+          for features in static static-server upload tcp udp; do
             echo "== --no-default-features --features $features"
             crates=$(cargo tree -p lopatnov-conduit --no-default-features --features "$features" \
                        -e normal --prefix none | sed 's/ v.*//' | sort -u)

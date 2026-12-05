@@ -12,3 +12,5 @@ pub mod redirect;
 mod redis_bootstrap;
 pub mod shutdown;
 pub mod tls;
+#[cfg(feature = "udp")]
+mod udp_service;

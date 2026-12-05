@@ -16,6 +16,6 @@ pub use conduit_config::schema::{
     ProxyRouteConfig, ProxyRouteTarget, ProxyTarget, ProxyTimeout, RateLimitConfig, RedirectRule,
     ResponseTimeConfig, ResponseTimeOptions, RetryConfig, RewriteRule, RouteConfig,
     SecurityHeadersConfig, SecurityHeadersOptions, SiteConfig, StaticConfig, StaticOptions,
-    StickyConfig, TcpConfig, TlsClientAuth, TlsConfig, UploadConfig, UpstreamGroup,
+    StickyConfig, TcpConfig, TlsClientAuth, TlsConfig, UdpConfig, UploadConfig, UpstreamGroup,
     UpstreamHealthCheck, UpstreamTlsConfig, WeightedTarget, CONFIG_VERSION,
 };

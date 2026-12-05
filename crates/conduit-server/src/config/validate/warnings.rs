@@ -33,6 +33,7 @@ const DISABLED_KEY_OWNING_FEATURE: &[(&str, &str)] = &[
     ("forwardAuth", "forward-auth"),
     ("consumers", "consumers"),
     ("tcp", "tcp"),
+    ("udp", "udp"),
     ("upload", "upload"),
     ("faultInjection", "fault-injection"),
     ("compression", "compression"),
@@ -191,6 +192,8 @@ fn check_site_simple_feature_warnings(i: usize, site: &SiteConfig, warnings: &mu
         site.tls.as_ref().and_then(|t| t.acme.as_ref()),
     ));
     warnings.extend(conduit_tcp::warnings::feature_warning(i, site.tcp.as_ref()));
+    warnings.extend(conduit_udp::warnings::feature_warning(i, site.udp.as_ref()));
+    warnings.extend(conduit_udp::warnings::dtls_warning(i, site.udp.as_ref()));
     warnings.extend(conduit_ratelimit::warnings::feature_warning(
         i,
         site_uses_redis_store(site),

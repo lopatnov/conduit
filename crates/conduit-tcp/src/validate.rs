@@ -3,10 +3,9 @@
 use conduit_config_core::validation::ValidationError;
 
 use crate::config::{ProxyProtocolConfig, TcpConfig};
-use crate::target::Target;
 
 /// Validate the `targets` of a TCP proxy site (`tcp: { targets: [..] }`). `port_is_range` says the site listens on a port
-/// range, the only place a target may be a bare host (see [`Target`]).
+/// range, the only place a target may be a bare host (see [`crate::target::Target`]).
 ///
 /// The combination checks that need the whole site (`tcp` next to `proxy` or `static`) stay in the root crate's
 /// `config::validate`, which calls this first, so the order of the reported errors is unchanged.
@@ -45,46 +44,17 @@ pub fn validate_tcp(
             ));
         }
     }
-    for (i, t) in tcp.targets.iter().enumerate() {
-        let at = format!("{prefix}.tcp.targets[{i}]");
-        // Targets are "host:port" (or, on a port-range site, a bare host) — no URL scheme.
-        if ["http://", "https://", "ws://", "wss://"]
-            .iter()
-            .any(|scheme| t.starts_with(scheme))
-        {
-            errors.push(ValidationError::new(
-                at,
-                format!("TCP target \"{t}\" must be a plain host:port — no http:// prefix"),
-            ));
-            continue;
-        }
-        match Target::parse(t) {
-            Some(target) if target.is_bare_host() && !port_is_range => {
-                errors.push(ValidationError::new(
-                    at,
-                    format!(
-                        "TCP target \"{t}\" must include a port, e.g. \"host:3306\". A host without a port is only for a \
-                         site with a port range (port: \"5000-5010\"), where it is reached on the port the client connected to"
-                    ),
-                ));
-            }
-            Some(_) => {}
-            None => errors.push(ValidationError::new(
-                at,
-                if port_is_range {
-                    format!(
-                        "TCP target \"{t}\" must be \"host:3306\" (or \"[::1]:3306\" for IPv6), or a host alone \
-                         (\"host\", \"[::1]\") to use the port the client connected to"
-                    )
-                } else {
-                    format!(
-                        "TCP target \"{t}\" must include a port, e.g. \"host:3306\" \
-                         or \"[::1]:3306\" for IPv6"
-                    )
-                },
-            )),
-        }
-    }
+    // Targets are "host:port" (or, on a port-range site, a bare host) — no URL scheme; the grammar and
+    // its messages are the two passthrough transports' shared ones (`conduit_config_core::target`).
+    crate::target::validate_targets(
+        "tcp",
+        &tcp.targets,
+        port_is_range,
+        "3306",
+        "connected to",
+        &format!("{prefix}.tcp"),
+        errors,
+    );
 }
 
 /// `true` for a rule that covers every client: a zero prefix, or the IPv4-mapped network that holds the whole IPv4 space.
