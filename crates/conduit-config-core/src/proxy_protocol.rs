@@ -162,8 +162,10 @@ fn check_tlvs(mut tlvs: &[u8]) -> Result<(), V2Error> {
     Ok(())
 }
 
-/// An IPv4-mapped IPv6 address as the IPv4 address it carries.
-fn canonical(addr: SocketAddr) -> SocketAddr {
+/// An IPv4-mapped IPv6 address as the IPv4 address it carries. Shared because the v2 core applies it
+/// inside [`parse_endpoints`], and the v1 text parser (`conduit-tcp`) canonicalizes the endpoints it
+/// parses itself.
+pub fn canonical(addr: SocketAddr) -> SocketAddr {
     SocketAddr::new(addr.ip().to_canonical(), addr.port())
 }
 
