@@ -5,7 +5,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
-## [Unreleased]
+## [2.5.0] - 2026-13-06
 
 ### Added
 
@@ -412,7 +412,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `timeoutMs`).
 - **The upload server's 5 GiB request ceiling can be raised** (issue #700). A fixed router-wide limit of 5 GiB, not
   documented anywhere, capped every request before the site's own limits were consulted, so `maxFileSizeBytes:
-  53687091200` still got a `413` at 5 GiB. The bound is now worked out per request from the site's config: the
+53687091200` still got a `413` at 5 GiB. The bound is now worked out per request from the site's config: the
   larger of 5 GiB and `maxFileSizeBytes` when `maxTotalSizeBytes` is not set (a site with no limits at all keeps the
   5 GiB safety net), `maxTotalSizeBytes` when it is. It is enforced on the whole body as it arrives (every field,
   chunked bodies included), and from `Content-Length` before the body is read. See the Upload section of
@@ -589,7 +589,7 @@ changed.
   on every pull request (`scripts/test-deb.sh`, with lintian). `contrib/conduit.service` now points at
   `conduit.yaml`, the file the documentation tells you to install (it said `conduit.json`).
 - **Load balancing: `least-conn` and `p2c` read `weight`** (issue #506). `least-conn` now picks the
-  upstream with the fewest active connections *per unit of weight* (as nginx `least_conn` does), so a
+  upstream with the fewest active connections _per unit of weight_ (as nginx `least_conn` does), so a
   weight-3 upstream carries three times the in-flight requests of a weight-1 one; `p2c` divides its
   cost by the weight (see the next entry). With every weight 1, which is every config without `weight`, nothing
   changes, with one exception: a target with `weight: 0` (the schema asks for 1 or more, but nothing rejected 0) was
@@ -610,7 +610,7 @@ changed.
 - **The CI performance report tells noise from a change** (issues #475, #629). One 10-second run on a
   shared runner scatters by 6–9% (24 runs of one binary, measured), so the old single-run "−6%" was not a
   finding. Each build is now run four times, alternating head and base, at one worker thread (the
-  default) and at four; the Δ column says *within noise* or *beyond noise* (2.5 times the standard error
+  default) and at four; the Δ column says _within noise_ or _beyond noise_ (2.5 times the standard error
   of the difference) and only an adverse difference beyond the noise is flagged. The report also
   measures four-upstream load balancing for `round-robin`, `least-conn`, `p2c` and `least-bandwidth`, once with
   one worker thread and, in addition, once with four (single runs, flagged only above 25%). See `docs/benchmarks.md`.
@@ -661,7 +661,7 @@ changed.
   `script "..." does not compile: ... (line N, position M)` or `... cannot be read (entity not found)` and exits
   non-zero; the server logs it as a warning at start-up and on reload and carries on, as before. The documented
   configurations are checked against stub script files by `scripts/check_doc_configs.py`, and every ```rhai block
-  of `docs/rhai.md` is compiled by a test.
+of `docs/rhai.md` is compiled by a test.
 - **An upstream removed by `outlierDetection` comes back** (issue #650). After an ejection expired, the
   health query that builds the candidate list promoted the upstream to "half-open" and offered it as the probe;
   when the strategy picked another upstream no request was sent, nothing resolved the probe, and the upstream
@@ -685,7 +685,7 @@ changed.
   the review of PR #631). The outer pick runs the strategy over the group names and threw away the in-flight slot
   that `least-conn` takes (and, since this release, `p2c` and `least-bandwidth`), so the counter of each group name
   grew by one per request and nothing released it. The slot is handed back at once; the real one is taken by the
-  inner pick. The load-aware strategies still compare the *names'* own counters (all 0), that is, they choose
+  inner pick. The load-aware strategies still compare the _names'_ own counters (all 0), that is, they choose
   among groups at random: #632 is about choosing by the group's real load.
 - **WASM: an engine that cannot be built no longer makes every plugin fail open** (issue #626). A failed
   `Engine::new` used to fall back to a default engine without fuel, on which every call failed and every
@@ -901,7 +901,7 @@ regardless of which feature crates a given build pulls in.
   proxy mode all work immediately after `npm install` — no separate full-binary
   download needed. The download is correspondingly larger. A smaller binary is
   still available by building from source (`cargo install lopatnov-conduit
-  --features standard`). This is npm-specific: the unsuffixed GitHub Release
+--features standard`). This is npm-specific: the unsuffixed GitHub Release
   assets and the default `:latest`/`:2.0.0` GHCR Docker image are unchanged and
   still ship the `standard` bundle — only the `-full`-suffixed release assets
   and `:latest-full` Docker tag match what npm now installs.
@@ -931,7 +931,7 @@ regardless of which feature crates a given build pulls in.
   by `daemonix` in the same upgrade, so its OSV ignore is removed as well.
 - **Pingora 0.9 hardening applies to every proxied request** — stricter
   request-target and authority validation, hop-by-hop upstream header
-  sanitisation (see *Changed*), and bounded default HTTP/2 server limits.
+  sanitisation (see _Changed_), and bounded default HTTP/2 server limits.
 - **Per-route and per-consumer rate limiting no longer bypass the shared
   memory-exhaustion cap.** `rateLimit` at the site level has always refused
   to create more than 100,000 distinct token buckets, to stop an attacker
@@ -949,12 +949,12 @@ regardless of which feature crates a given build pulls in.
 - **CORS `credentials: true` now requires an explicit, non-wildcard `origins`
   allowlist.** Previously, `credentials: true` with `origins` unset (or
   containing `"*"`) echoed the request's `Origin` header back verbatim with
-  `Access-Control-Allow-Credentials: true` for *any* origin — a real
+  `Access-Control-Allow-Credentials: true` for _any_ origin — a real
   CSRF/data-exfiltration vector (CWE-942), not just a spec nicety. Config
   validation now rejects this combination at startup/reload.
 - **Forward-auth no longer lets a client-forged identity header survive
   when the auth service doesn't return it.** `forwardAuth.responseHeaders`
-  only ever *inserted* headers the auth service's response actually
+  only ever _inserted_ headers the auth service's response actually
   contained — a header configured but not returned by the auth service
   (e.g. an anonymous/guest session) left the upstream trusting whatever
   value the client itself sent under that name. Configured header names are
@@ -965,7 +965,7 @@ regardless of which feature crates a given build pulls in.
   as separate round-trips; a client-side timeout or connection error
   landing between them could leave a key at count 1 with no expiry — that
   key then persists forever, and once later requests push its count past
-  the configured limit, that one client is rejected *permanently* instead
+  the configured limit, that one client is rejected _permanently_ instead
   of just for the current window (a transient blip degrading into a
   permanent fail-closed, contradicting the module's own fail-open design).
   Both commands now run as a single atomic Lua script (`EVAL`), which also
@@ -1001,8 +1001,8 @@ regardless of which feature crates a given build pulls in.
   scripts used to measure requests per second and CPU per request.
 - **HMAC-signed sticky sessions now actually route to the upstream their
   cookie names.** After verifying the cookie against a specific upstream,
-  Conduit threw that result away and instead hashed the upstream's *URL
-  string* back through `hash % len` — which lands on the pinned upstream
+  Conduit threw that result away and instead hashed the upstream's _URL
+  string_ back through `hash % len` — which lands on the pinned upstream
   itself only by coincidence. Measured across 2–8-upstream pools, that
   coincidence holds about 23% of the time (i.e. chance); with exactly four
   upstreams it never holds. So a signed session was usually served by a
@@ -1017,7 +1017,7 @@ regardless of which feature crates a given build pulls in.
 - **A route with `retry` configured no longer ignores its load-balancing
   strategy.** The retry path bypassed strategy dispatch entirely and did
   plain round-robin, so `ipHash`/`consistentHash`, weighted round-robin,
-  least-conn *and* sticky affinity were all silently inert the moment
+  least-conn _and_ sticky affinity were all silently inert the moment
   `retry` was added to a route. The first attempt now goes through the same
   strategy dispatch as a non-retry request, and the retry rotation is
   anchored to whichever upstream that produced.
@@ -1055,8 +1055,8 @@ regardless of which feature crates a given build pulls in.
   outlier detection, access logs) were attributed to the wrong upstream.
 - **`retry.budgetPercent` no longer self-suppresses over the life of a
   long-running process.** The internal `retry_inflight` counter incremented
-  once per retry *decision* but was only ever decremented once per
-  *request* — a request that took 2+ retry attempts (e.g. `attempts: 3`
+  once per retry _decision_ but was only ever decremented once per
+  _request_ — a request that took 2+ retry attempts (e.g. `attempts: 3`
   fully exhausted) leaked a permanent +1 into the counter. Enough leaked
   requests eventually make the budget check deny all retries sitewide, with
   no error or warning.
@@ -1100,7 +1100,7 @@ regardless of which feature crates a given build pulls in.
   `host: "[::1]"` matches and is allowed.
 - **`DELETE /cache/purge?url=…` with an explicit port purged nothing** (issue #444).
   `http://example.com:8080/x` was looked up under the cache namespace `example.com:8080`, while
-  the request path stores an entry under the `Host` header *without* its port (`example.com`),
+  the request path stores an entry under the `Host` header _without_ its port (`example.com`),
   so the purge answered `{"purged": false}` and the stale entry survived. The cache key now drops
   a port from its host in one place, used by both, so they cannot disagree again; no stored key
   changes, so a persistent (disk/Redis) cache is not made cold. Still not covered: a `Host`
@@ -1118,7 +1118,7 @@ regardless of which feature crates a given build pulls in.
 
 - **Pingora upgraded from 0.8.1 to 0.9.0.** Two behaviour changes are visible
   to operators:
-  - *Response-cache keys hash differently.* Pingora 0.9 removed the separate
+  - _Response-cache keys hash differently._ Pingora 0.9 removed the separate
     `namespace` argument of `CacheKey`, so Conduit now joins the host and the
     rest of the key with an explicit `\0` boundary instead of relying on the
     old, ambiguous concatenation. A persistent `cache.store` (`disk:` /
@@ -1129,7 +1129,7 @@ regardless of which feature crates a given build pulls in.
     upgrade old and new nodes cache separately (no collision, no corruption),
     and a `DELETE /cache/purge` on one version does not remove the entry the
     other version wrote.
-  - *Hop-by-hop request headers are no longer forwarded to the upstream.*
+  - _Hop-by-hop request headers are no longer forwarded to the upstream._
     Pingora's standard policy now drops `Keep-Alive`, `Proxy-Connection`,
     `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`,
     `Transfer-Encoding` (re-framed by Pingora), `Connection`, `HTTP2-Settings`,
@@ -1145,6 +1145,7 @@ regardless of which feature crates a given build pulls in.
   backends follow Pingora 0.9's `PurgeTarget`/`PurgeOutcome` API, and Conduit's
   own header edits use `remove_header`/`append_header` (Pingora 0.9 no longer
   lets `RequestHeader`/`ResponseHeader` be mutated through `DerefMut`).
+
 - **`--no-default-features` builds no longer contain any reverse-proxy code or
   its dependencies** (issue #144). `proxy` is now a real Cargo feature: with it
   off, upstream selection (capacity limits, slow-start, sticky sessions), retry,
@@ -1161,7 +1162,7 @@ regardless of which feature crates a given build pulls in.
   `docs/building.md`.
 - **The "`forwardAuth.url` points at the Admin API (`127.0.0.1:2019`)" validation
   error now applies only to builds that enforce forwardAuth** (`--features
-  forward-auth`, part of `standard`/`full`). Without the feature the whole
+forward-auth`, part of `standard`/`full`). Without the feature the whole
   `forwardAuth` block is ignored (and already warned about), so such a config
   loads with that warning instead of an error; the rule itself is unchanged
   wherever forwardAuth runs.
@@ -1185,7 +1186,7 @@ regardless of which feature crates a given build pulls in.
   `rewrite`, `upstream_groups`, `websocket`, and the proxy-dependent tests inside
   `dynamic_upstreams`, `routes`, `security`, `upstream_health`) now require the
   `proxy` feature, so `cargo test --no-default-features --features
-  static-server` runs cleanly. A build with `proxy` runs exactly the same tests
+static-server` runs cleanly. A build with `proxy` runs exactly the same tests
   as before.
 - `RateLimitConfig` moved to its own crate (`conduit-ratelimit`, issue
   #114/#137 slice 1) — no config shape or behavior change, this closes a
@@ -1215,7 +1216,7 @@ regardless of which feature crates a given build pulls in.
   access log and the health handler. No config shape change and no new
   dependency (the shipped crate set is unchanged); the root re-exports every item at its
   old path. The one behaviour change made alongside is the IPv6 `Host` fix listed under
-  *Fixed*. One operator-visible effect: the `tracing` log lines emitted by this code now
+  _Fixed_. One operator-visible effect: the `tracing` log lines emitted by this code now
   carry the targets `conduit_runtime::proxy::…` / `conduit_runtime::filter::…` instead of
   `conduit::proxy::…` / `conduit::filter::…`, so a filter such as
   `RUST_LOG=conduit::proxy=debug` no longer matches them (the default `warn` level is
@@ -1237,13 +1238,13 @@ regardless of which feature crates a given build pulls in.
   hot-reload watcher background tasks, plus `POST /reload`), `validate()`/`feature_warnings()` and
   the file/Kubernetes config providers on one side; `main()`'s CLI subcommand dispatch and every
   `conduit <command>` implementation on the other. No config shape, route, or CLI flag changed. Two
-  behaviour changes rode along, listed under *Fixed*: the Kubernetes config path is now validated,
+  behaviour changes rode along, listed under _Fixed_: the Kubernetes config path is now validated,
   and two Admin API background tasks now stop on shutdown. One operator-visible effect: the
   `tracing` lines from the moved code carry the targets `conduit_server::…` instead of
   `conduit::server::…`/`conduit::admin::api`/`conduit::config::…`, so a filter such as
   `RUST_LOG=conduit::server=debug` no longer matches them (the default `warn` level is unaffected).
   `clap`/`clap_complete`/`clap_mangen`/`dialoguer` are no longer root-crate dependencies (`conduit-
-  cli` owns them now); `indicatif`, `thiserror` and the root's direct `pingora-cache` edge were
+cli` owns them now); `indicatif`, `thiserror` and the root's direct `pingora-cache` edge were
   unused and are dropped from the workspace entirely. Ten root features (`proxy`, `redis`,
   `consumers`, `cache`, `acme`, `tcp`, `upload`, `hotreload`, `tokio-metrics`, `kubernetes`) now
   also forward into `conduit-server`, and `kubernetes` into `conduit-cli` too — every existing
@@ -1273,7 +1274,7 @@ regardless of which feature crates a given build pulls in.
   and continue to accept any `Host`. Explicit `allowedHosts` configuration
   still takes precedence when present.
 - **JWT header-template claim spoofing on `skipPaths` routes fixed.** `{{
-  jwt.<claim> }}` header-template substitution decoded and trusted
+jwt.<claim> }}` header-template substitution decoded and trusted
   `Authorization: Bearer` tokens unconditionally, even on `jwtAuth.skipPaths`
   routes where `JwtGuard` never verifies the token's signature. An attacker
   could forge an unsigned token on a skipped path and have arbitrary claim
@@ -1348,7 +1349,7 @@ regardless of which feature crates a given build pulls in.
 ## [1.0.0] — 2026-06-02
 
 This release promotes Conduit to a stable, production-ready API gateway and
-reverse proxy.  It adds authentication, scripting, observability, reliability,
+reverse proxy. It adds authentication, scripting, observability, reliability,
 and security features across every layer of the stack, and introduces a
 compile-time feature-flag system so the binary stays lean for simple deployments.
 
@@ -1390,22 +1391,22 @@ compile-time feature-flag system so the binary stays lean for simple deployments
 ### Added — Authentication & Authorisation
 
 - **JWT Bearer token validation** (`--features jwt`) — HS256 (shared secret)
-  and RS256/ES256 (JWKS URL).  `jwtAuth: { jwksUrl, issuer, audience, skipPaths }`.
-  JWKS cached per-URL with background refresh.  60-second leeway for clock skew.
+  and RS256/ES256 (JWKS URL). `jwtAuth: { jwksUrl, issuer, audience, skipPaths }`.
+  JWKS cached per-URL with background refresh. 60-second leeway for clock skew.
   `jsonwebtoken = "9"`.
 
 - **Consumer model** (`--features consumers`) — Named API clients with
   individual credentials (API key, Basic Auth, JWT), per-consumer rate limits,
-  and injected `X-Consumer-ID` header.  `consumers.sharedJwt` supports Auth0 /
+  and injected `X-Consumer-ID` header. `consumers.sharedJwt` supports Auth0 /
   Cognito / Keycloak patterns with JWKS and `sub` claim identification.
 
 - **Forward Auth** (`--features forward-auth`) — Delegate authentication to an
-  external HTTP service.  2xx → allow + inject response headers; 4xx/5xx → deny;
-  unreachable → fail closed.  `forwardAuth: { url, requestHeaders, responseHeaders,
-  timeoutMs, skipPaths }`.
+  external HTTP service. 2xx → allow + inject response headers; 4xx/5xx → deny;
+  unreachable → fail closed. `forwardAuth: { url, requestHeaders, responseHeaders,
+timeoutMs, skipPaths }`.
 
 - **mTLS — client certificate authentication** — `tls.clientAuth: { ca, optional }`.
-  Rustls `WebPkiClientVerifier`; CA bundle loaded from a PEM file.  Optional mode
+  Rustls `WebPkiClientVerifier`; CA bundle loaded from a PEM file. Optional mode
   allows unauthenticated clients while still forwarding cert info.
 
 - **Admin API Bearer token auth** — `global.admin.token` protects every Admin
@@ -1421,23 +1422,23 @@ compile-time feature-flag system so the binary stays lean for simple deployments
   Combines with Peak EWMA latency for latency-aware balancing.
 
 - **Peak EWMA latency tracking** — Per-upstream `ewma_latency_us` (α = 0.1)
-  updated passively on every request in `logging()`.  Used by P2C.
+  updated passively on every request in `logging()`. Used by P2C.
 
 - **Sticky sessions** — `proxy.*.sticky.cookie`: consistent-hash keying on a
   named cookie value; first request sets the cookie, subsequent requests are
   pinned to the same upstream.
 
 - **Outlier Detection** — `outlierDetection: { consecutive5xx, baseEjectionTimeSecs,
-  maxEjectionTimeSecs, maxEjectionPercent }`.  Exponential ejection backoff.
+maxEjectionTimeSecs, maxEjectionPercent }`. Exponential ejection backoff.
   Maximum ejection percentage enforcement prevents full cluster removal.
 
 - **Half-open circuit breaker** — When an ejection period expires the first
-  request is allowed through as a probe.  Successful probe → full recovery +
+  request is allowed through as a probe. Successful probe → full recovery +
   reset ejection count; failed probe → re-eject at next backoff level.
 
 - **Circuit Breaker** — `healthCheck.maxConnectionsPerUpstream`: when _all_
   healthy upstreams reach the connection limit Conduit returns `503` immediately
-  (`LocalHandler::Overloaded`) rather than queuing.  Works with all LB strategies.
+  (`LocalHandler::Overloaded`) rather than queuing. Works with all LB strategies.
 
 - **Service Failover** — `proxy.*.backup`: traffic is routed to the backup URL
   when all primary upstreams are unhealthy.
@@ -1458,8 +1459,8 @@ compile-time feature-flag system so the binary stays lean for simple deployments
   presence or regex value.
 
 - **Priority routing / load shedding** — `proxy.*.priority` (0–100) +
-  `limits.priorityThreshold` (default `0.8`).  When `inflight / maxInflight ≥
-  threshold`, routes with effective priority < 50 receive `503 Load Shedding`.
+  `limits.priorityThreshold` (default `0.8`). When `inflight / maxInflight ≥
+threshold`, routes with effective priority < 50 receive `503 Load Shedding`.
   Trusted callers can raise priority via the `X-Priority` request header.
 
 ### Added — Reliability
@@ -1472,7 +1473,7 @@ compile-time feature-flag system so the binary stays lean for simple deployments
 
 - **Request body buffering for retry** — `limits.maxBodyBufferBytes`: body
   chunks accumulated in `RequestCtx.body_buffer` and replayed on retry (linkerd2
-  ReplayBody pattern).  Overflow sets `body_too_large = true` (retry skipped).
+  ReplayBody pattern). Overflow sets `body_too_large = true` (retry skipped).
 
 - **Retry budget** — `retry.budgetPercent`: soft limit on the fraction of active
   requests that may be retries; prevents retry storms under mass failure.
@@ -1485,11 +1486,11 @@ compile-time feature-flag system so the binary stays lean for simple deployments
   time rather than hitting the upstream in a synchronised wave.
 
 - **Traffic Mirroring** — `proxy.*.mirror`: fire-and-forget copy of every
-  request to a shadow URL via `tokio::spawn` + reqwest.  Primary response is
-  unaffected.  `X-Mirrored-From` header added to the shadow copy.
+  request to a shadow URL via `tokio::spawn` + reqwest. Primary response is
+  unaffected. `X-Mirrored-From` header added to the shadow copy.
 
 - **Stale-while-revalidate** (RFC 5861) — `cache.staleWhileRevalidateSecs` +
-  `cache.staleIfErrorSecs`.  Stale responses served while a background fetch
+  `cache.staleIfErrorSecs`. Stale responses served while a background fetch
   refreshes the cache; stale responses on upstream 5xx.
 
 - **Cache thundering herd prevention** — Pingora `CacheLock` (16 shards, 10 s
@@ -1499,43 +1500,43 @@ compile-time feature-flag system so the binary stays lean for simple deployments
 ### Added — Extensibility
 
 - **Rhai scripting middleware** (`--features rhai`) — `type: "script"` in the
-  middleware array.  Request phase: inspect/modify headers, abort with status.
+  middleware array. Request phase: inspect/modify headers, abort with status.
   Response phase: `phase: "response"` — inspect upstream status and headers,
-  set/remove response headers.  Resource limits: 500 000 operations, 1 MiB string,
-  65 536 array elements.  Configurable per-plugin `config` map.
+  set/remove response headers. Resource limits: 500 000 operations, 1 MiB string,
+  65 536 array elements. Configurable per-plugin `config` map.
 
 - **WASM plugin middleware** (`--features wasm`) — `type: "wasm"` via Wasmtime.
   17 host functions: read/write request headers, set response, get URI, get
-  request ID, abort with redirect, log.  Optional `on_response(status) -> i32`
-  export for response-phase plugins.  Per-plugin fuel limiting (CPU cap).
-  Module cache.  Fail-open: plugins without expected exports are silently skipped.
+  request ID, abort with redirect, log. Optional `on_response(status) -> i32`
+  export for response-phase plugins. Per-plugin fuel limiting (CPU cap).
+  Module cache. Fail-open: plugins without expected exports are silently skipped.
 
 - **Request / Response Header Transforms** — `requestTransform` / `responseTransform:
-  { setHeaders, removeHeaders }`.  JWT template substitution: `{{ jwt.sub }}`,
+{ setHeaders, removeHeaders }`. JWT template substitution: `{{ jwt.sub }}`,
   `{{ jwt.email }}`, `{{ jwt.<any-claim> }}` in `requestTransform.setHeaders`.
 
 - **Fault Injection** (`--features fault-injection`) — `faultInjection: { abort:
-  { percent, status, body }, delay: { percent, ms } }`.  splitmix64 RNG.
+{ percent, status, body }, delay: { percent, ms } }`. splitmix64 RNG.
   Intended for chaos / resilience testing only; not for production.
 
 - **Phase-ordered response pipeline** — `ResponseFilterChain` with six phases:
   CrlfProtection → InjectExtraHeaders → ResponseTransform → ResponseTime →
-  RetryOnError → ErrorMask.  New response-phase behaviour is added as a new phase
+  RetryOnError → ErrorMask. New response-phase behaviour is added as a new phase
   struct, not by editing `upstream_response_filter`.
 
 ### Added — Observability
 
 - **OpenTelemetry OTLP distributed tracing** (`--features otlp`) —
-  `global.otlp: { endpoint, serviceName, sampleRate, timeoutMs }`.  One span per
-  request: method, path, status, duration, upstream URL, request ID.  5xx → span
-  status ERROR.  Compatible with Grafana Tempo, Jaeger, Honeycomb.
+  `global.otlp: { endpoint, serviceName, sampleRate, timeoutMs }`. One span per
+  request: method, path, status, duration, upstream URL, request ID. 5xx → span
+  status ERROR. Compatible with Grafana Tempo, Jaeger, Honeycomb.
 
 - **Structured access log** — JSON log format now includes `request_id`
   (from `X-Request-ID`), `upstream` (selected upstream URL), and `upstream_ms`
   (time from request forwarded to upstream response received).
 
 - **X-Request-ID injection** — `XRequestIdGuard` (first guard in chain):
-  generates a UUID v4 if absent, forwards existing value.  Exposed in OTLP spans
+  generates a UUID v4 if absent, forwards existing value. Exposed in OTLP spans
   and access logs.
 
 - **Per-upstream Prometheus metrics** — Three new metrics per upstream URL:
@@ -1562,10 +1563,10 @@ compile-time feature-flag system so the binary stays lean for simple deployments
 ### Added — Caching
 
 - **Disk cache** (`--features disk-cache`) — `cache.store: "disk:/path"`.
-  Atomic write (temp → rename).  Persists across restarts.
+  Atomic write (temp → rename). Persists across restarts.
 
 - **Redis cache** (`--features redis`) — `cache.store: "redis://..."` /
-  `"rediss://..."` (TLS).  Shared across multiple Conduit instances.  Fail-open:
+  `"rediss://..."` (TLS). Shared across multiple Conduit instances. Fail-open:
   unreachable Redis silently disables caching for that request.
 
 - **Cache purge API** — `DELETE /cache/purge?url=<url>` on the Admin API.
@@ -1584,8 +1585,8 @@ compile-time feature-flag system so the binary stays lean for simple deployments
 ### Added — Networking
 
 - **TCP proxy mode** (`--features tcp`) — `type: "tcp"` site with
-  `tcp: { targets, strategy, connectTimeoutMs }`.  Bidirectional relay via
-  `tokio::io::copy_bidirectional`.  Round-robin and random strategies.
+  `tcp: { targets, strategy, connectTimeoutMs }`. Bidirectional relay via
+  `tokio::io::copy_bidirectional`. Round-robin and random strategies.
 
 - **Zstd compression** — `algorithms: [zstd]`; client preference respected via
   `Accept-Encoding` negotiation.
@@ -1606,14 +1607,14 @@ compile-time feature-flag system so the binary stays lean for simple deployments
 
 - **`POST /certs/reload`** — Submit new PEM cert + key pair; Conduit validates
   the pair (rustls cert/key match check), writes atomically to the configured
-  paths.  Full zero-downtime hot-swap awaits Pingora 0.9+.
+  paths. Full zero-downtime hot-swap awaits Pingora 0.9+.
 
 - **`POST /ip-deny` / `DELETE /ip-deny`** — Add or remove CIDRs from the
-  runtime deny-list without a config reload.  `IpGuard` reads the dynamic list
+  runtime deny-list without a config reload. `IpGuard` reads the dynamic list
   on every request alongside the static `ipFilter.deny` config.
 
 - **Admin API only starts when configured** — The HTTP server binds only when
-  `global.admin` is present in config.  Background tasks (health checks,
+  `global.admin` is present in config. Background tasks (health checks,
   rate-limiter cleanup, hot-reload watcher) always run regardless.
 
 ### Added — Configuration
@@ -1628,13 +1629,13 @@ compile-time feature-flag system so the binary stays lean for simple deployments
   mechanism.
 
 - **Kubernetes CRD provider** (`--features kubernetes`) — `ConduitSite` custom
-  resource via `kube::CustomResource`.  `KubernetesProvider`: list + watch pattern.
+  resource via `kube::CustomResource`. `KubernetesProvider`: list + watch pattern.
   `--kubernetes-namespace` CLI flag; `"*"` watches all namespaces.
   CRD manifest: `contrib/k8s/conduitsite-crd.yaml`.
 
 - **Feature flag startup warnings** — When a config field requires a feature
   that was not compiled in (e.g. `jwtAuth` without `--features jwt`), Conduit
-  logs a `WARN` at startup and on every hot-reload.  The `/reload` response
+  logs a `WARN` at startup and on every hot-reload. The `/reload` response
   includes a `warnings: [...]` field.
 
 - **`ipFilter.dryRun`** — Log IP-filter violations without enforcing them.
@@ -1664,12 +1665,12 @@ compile-time feature-flag system so the binary stays lean for simple deployments
 
 - **14 optional compile-time features** — `jwt`, `consumers`, `forward-auth`,
   `rhai`, `wasm`, `tcp`, `upload`, `redis`, `cache`, `disk-cache`, `acme`,
-  `fault-injection`, `otlp`, `kubernetes`.  Default build (`default = []`) is
-  the minimal standard proxy.  `--features full` enables everything.  Binary
+  `fault-injection`, `otlp`, `kubernetes`. Default build (`default = []`) is
+  the minimal standard proxy. `--features full` enables everything. Binary
   size reduction: ~30% smaller standard build vs full build.
 
 - **Two Docker image variants** — `:latest` (standard, ~14 MB, no optional
-  features) and `:latest-full` (all 14 features).  Multi-stage musl build,
+  features) and `:latest-full` (all 14 features). Multi-stage musl build,
   `FROM scratch`, runs as UID 65534.
 
 - **CI full-features builds** — GitHub Actions matrix now includes a
@@ -1678,7 +1679,7 @@ compile-time feature-flag system so the binary stays lean for simple deployments
 ### Added — CLI
 
 - **`conduit init --yes`** — Non-interactive mode; accepts `--port`, `--proxy`,
-  `--static`, `--tls` flags for scripted config generation.  Supports YAML output.
+  `--static`, `--tls` flags for scripted config generation. Supports YAML output.
 
 - **`conduit fmt`** — Preserves input format: YAML files stay YAML, JSON stays
   JSON; `--write` overwrites in place.
@@ -1704,7 +1705,7 @@ compile-time feature-flag system so the binary stays lean for simple deployments
 - **`conduit init`** — Now generates YAML by default; `--json` flag outputs JSON.
 
 - **Hot vs cold reload classification** — Port, TLS cert/key/versions/ciphers,
-  workers, backlog, admin address → cold reload (returns error).  Everything
+  workers, backlog, admin address → cold reload (returns error). Everything
   else → hot reload via ArcSwap without dropping connections.
 
 - **`GET /status`** — Response enriched with runtime stats: inflight count,

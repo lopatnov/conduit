@@ -56,8 +56,8 @@ conduit
 > stays the server's), the source URL, the destination file, the progress and the verification:
 >
 > ```text
-> [conduit] Downloading the native binary for linux/x64 (conduit v2.4.0).
-> [conduit] From: https://github.com/lopatnov/conduit/releases/download/v2.4.0/conduit-x86_64-unknown-linux-gnu
+> [conduit] Downloading the native binary for linux/x64 (conduit v2.5.0).
+> [conduit] From: https://github.com/lopatnov/conduit/releases/download/v2.5.0/conduit-x86_64-unknown-linux-gnu
 > [conduit] To:   /usr/lib/node_modules/@lopatnov/conduit/bin/native/conduit-x86_64-unknown-linux-gnu
 > [conduit] Downloading 100% (41.3 of 41.3 MB)
 > [conduit] SHA-256 verified (…).
