@@ -1,0 +1,21 @@
+{
+  "sites": [
+    {
+      "port": 5353,
+      "udp": {
+        "targets": ["1.1.1.1:53", "8.8.8.8:53"],
+        "strategy": "round-robin",
+        "idleTimeoutSecs": 20,
+        "maxConnectionsPerIp": 20,
+        "rateLimitPerIp": { "limit": 100, "windowSecs": 1, "burst": 20 }
+      }
+    },
+    {
+      "port": 8853,
+      "udp": {
+        "targets": ["9.9.9.9:53"],
+        "dtls": { "cert": "./certs/dot.crt", "key": "./certs/dot.key" }
+      }
+    }
+  ]
+}

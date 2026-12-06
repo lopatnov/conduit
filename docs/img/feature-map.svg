@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 650" role="img" aria-labelledby="t d">
   <title id="t">What Conduit does</title>
-  <desc id="d">A map of Conduit&#x27;s feature groups: routing, proxy and balancing, resilience, caching, static files, TCP and uploads, headers and responses, TLS, authentication, traffic control, scripting, observability, operations, developer tools, packaging and Kubernetes. Items marked with an asterisk need an optional build feature.</desc>
+  <desc id="d">A map of Conduit&#x27;s feature groups: routing, proxy and balancing, resilience, caching, static files, TCP, UDP and uploads, headers and responses, TLS, authentication, traffic control, scripting, observability, operations, developer tools, packaging and Kubernetes. Items marked with an asterisk need an optional build feature.</desc>
   <defs>
     <marker id="ar" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="var(--muted)"/></marker>
     <marker id="ar-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="var(--blue)"/></marker>
@@ -107,8 +107,8 @@ text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fil
   <rect class="card" x="253.0" y="170" width="221.0" height="138" rx="9"/>
   <rect class="acc" x="253.0" y="180" width="3.4" height="118" rx="1.7"/>
   <g class="None" transform="translate(267.0 180) scale(0.833)"><g class="ico"><path d="M4 8h14l-3.500-3.500M20 16H6l3.500 3.500"/></g></g>
-  <text class="b" x="295.0" y="195">TCP and uploads</text>
-  <text class="m" x="267.0" y="219">raw TCP proxy *</text>
+  <text class="b" x="295.0" y="195">TCP, UDP and uploads</text>
+  <text class="m" x="267.0" y="219">raw TCP and UDP proxy *</text>
   <text class="m" x="267.0" y="239">round-robin or random</text>
   <text class="m" x="267.0" y="259">multipart file upload *</text>
   <text class="m" x="267.0" y="279">MIME allowlist, size caps</text>

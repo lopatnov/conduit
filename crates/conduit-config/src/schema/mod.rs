@@ -46,8 +46,9 @@ pub use logging::{LogFormat, LoggingConfig, LoggingOptions};
 pub use middleware::{FaultAbort, FaultDelay, FaultInjectionConfig, MiddlewareEntry};
 pub use port::SitePort;
 pub use proxy::{
-    CacheConfig, ConnectionPoolConfig, ProxyConfig, ProxyProtocolConfig, ProxyRouteConfig,
-    ProxyRouteTarget, ProxyTimeout, RetryConfig, RewriteRule, StickyConfig, TcpConfig,
+    CacheConfig, ConnectionPoolConfig, DtlsConfig, PerIpRateLimit, ProxyConfig,
+    ProxyProtocolConfig, ProxyRouteConfig, ProxyRouteTarget, ProxyTimeout, RetryConfig,
+    RewriteRule, StickyConfig, TcpConfig, UdpConfig,
 };
 pub use routing::{MatchConfig, RedirectRule, RouteConfig};
 pub use site::SiteConfig;

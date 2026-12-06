@@ -1,0 +1,32 @@
+## UDP datagram proxy example
+##
+## A `udp` site forwards UDP datagrams between the site's port and the
+## targets (--features udp). A session is a client IP:port pinned to one
+## upstream on its first datagram and kept for its whole life, so a
+## multi-datagram exchange always reaches the same upstream. Delivery is
+## at-most-once: a datagram that cannot be sent is retried on the remaining
+## targets once each and then dropped.
+##
+## Run: cargo run --features udp -- --config examples/udp.yaml
+## Try it: dig @127.0.0.1 -p 5353 example.com
+
+sites:
+  - port: 5353
+    udp:
+      targets:
+        - "1.1.1.1:53"
+        - "8.8.8.8:53"
+      strategy: round-robin      # or "random" (default: round-robin)
+      idleTimeoutSecs: 20        # drop a session quiet in both directions (default: 20; 0 = never)
+      maxConnectionsPerIp: 20    # sessions open from one client at once (default: no limit)
+      rateLimitPerIp:            # datagrams one client may send per window
+        limit: 100               # sustained datagrams per second ...
+        windowSecs: 1
+        burst: 20                # ... with room for a short spike of 120
+
+  ## DTLS termination (needs --features udp-dtls): clients handshake with the
+  ## site's certificate, the decrypted datagrams go to the target in the clear.
+  - port: 8853
+    udp:
+      targets: ["9.9.9.9:53"]
+      dtls: { cert: ./certs/dot.crt, key: ./certs/dot.key }

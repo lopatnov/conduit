@@ -65,3 +65,7 @@ pub use conduit_proxy_http::config::RetryConfig;
 /// re-export so `crate::config::schema::TcpConfig` keeps resolving to the
 /// same type at the same location for every existing call site/test.
 pub use conduit_tcp::{ProxyProtocolConfig, TcpConfig};
+/// Extracted into `crates/conduit-udp` (issue #757) — facade re-export so
+/// `crate::config::schema::UdpConfig` resolves at the same location as
+/// `TcpConfig` does.
+pub use conduit_udp::{DtlsConfig, PerIpRateLimit, UdpConfig};

@@ -191,6 +191,11 @@ kc rollout status deployment/httpbin --timeout=120s >/dev/null
 [ "$(kc get deployment conduit -o jsonpath='{.status.readyReplicas}')" = 2 ] || fail "not both replicas of conduit are ready"
 ok "contrib/k8s: the CRD, the RBAC, the Deployment (2 replicas, readiness on /__health__) and the Service apply"
 
+# The first request goes by the Service name, and nothing above waits for the cluster DNS: the client pod is Ready
+# without it, and on a cluster this young CoreDNS can still be starting.
+wait_for 120 "the client pod does not reach the Service by name: CoreDNS may not be serving" \
+  curl_svc -o /dev/null http://conduit/__health__
+
 out=$(curl_svc -H 'Host: app.example.com' http://conduit/api/anything/x)
 echo "$out" | grep -q '"url": *"[^"]*/anything/x"' || fail "app.example.com/api through the Service did not reach the upstream (stripPrefix): $out"
 [ "$(code_svc -H 'Host: admin.example.com' http://conduit/get)" = 200 ] || fail "admin.example.com through the Service: $(code_svc -H 'Host: admin.example.com' http://conduit/get)"

@@ -11,6 +11,8 @@ use pingora_proxy::{http_proxy_service, HttpProxy};
 use crate::admin::api::AdminApiService;
 // DEFAULT_ADMIN_BIND is still the default for CLI commands (conduit reload etc.)
 // but is no longer a fallback for the server-side HTTP binding.
+#[cfg(feature = "udp")]
+use super::udp_service::register_udp_proxy_services;
 #[allow(unused_imports)]
 use crate::config::defaults::{DEFAULT_ADMIN_BIND, DEFAULT_SHUTDOWN_TIMEOUT_SECS};
 use crate::config::schema::{AppConfig, SiteConfig};
@@ -258,6 +260,12 @@ pub fn run_server(
     #[cfg(not(feature = "tcp"))]
     let tcp_ports: Vec<u16> = Vec::new();
 
+    // UDP datagram proxy background service.
+    #[cfg(feature = "udp")]
+    let udp_ports = register_udp_proxy_services(&config, &mut server)?;
+    #[cfg(not(feature = "udp"))]
+    let udp_ports: Vec<u16> = Vec::new();
+
     // HTTP → HTTPS redirect services.
     let redirect_ports = register_http_redirect_services(&config, &state, &mut server);
 
@@ -272,6 +280,8 @@ pub fn run_server(
             .filter(|p| !port_tls.contains_key(p))
             .chain(redirect_ports.iter().copied())
             .collect();
+        // The challenge port is a TCP listener: a `udp` site on the same number shares nothing with it
+        // (a UDP socket and a TCP socket may both bind 80), so UDP claims must not disable a renewal.
         let other_ports: std::collections::HashSet<u16> = port_tls
             .keys()
             .copied()
@@ -280,7 +290,10 @@ pub fn run_server(
         plan_acme_renewals(&config, &token_ports, &other_ports)
     };
     #[cfg(not(feature = "acme"))]
-    let _ = (&redirect_ports, &tcp_ports);
+    let _ = (&redirect_ports, &tcp_ports, &udp_ports);
+    // `udp_ports` feeds nothing else: the challenge-port conflict check above must not see it.
+    #[cfg(feature = "acme")]
+    let _ = &udp_ports;
 
     let admin = AdminApiService {
         state: state.clone(),

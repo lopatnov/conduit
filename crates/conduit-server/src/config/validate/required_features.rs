@@ -28,6 +28,8 @@ pub const FEATURE_ORDER: &[&str] = &[
     "forward-auth",
     "acme",
     "tcp",
+    "udp",
+    "udp-dtls",
     "upload",
     "fault-injection",
     "rhai",
@@ -38,7 +40,7 @@ pub const FEATURE_ORDER: &[&str] = &[
 
 /// Features this build was compiled with, among [`FEATURE_ORDER`].
 pub fn compiled_features() -> Vec<&'static str> {
-    let flags: [(&str, bool); 18] = [
+    let flags: [(&str, bool); 20] = [
         ("proxy", conduit_proxy_http::warnings::COMPILED),
         ("cache", conduit_cache::warnings::COMPILED),
         ("disk-cache", conduit_cache::warnings::DISK_COMPILED),
@@ -51,6 +53,8 @@ pub fn compiled_features() -> Vec<&'static str> {
         ("forward-auth", conduit_auth_forward::warnings::COMPILED),
         ("acme", conduit_acme::warnings::COMPILED),
         ("tcp", conduit_tcp::warnings::COMPILED),
+        ("udp", conduit_udp::warnings::COMPILED),
+        ("udp-dtls", conduit_udp::warnings::DTLS_COMPILED),
         ("upload", conduit_upload::warnings::COMPILED),
         ("fault-injection", conduit_faults::warnings::COMPILED),
         ("rhai", conduit_middleware::warnings::RHAI_COMPILED),
@@ -89,8 +93,13 @@ pub fn required_features(config: &AppConfig) -> Vec<&'static str> {
         site_requires(site, &mut need);
     }
 
-    // `cache` pulls `proxy` in (root Cargo.toml: `cache = ["proxy", ...]`).
-    let implied = |name: &str| name == "proxy" && needed[1];
+    // `cache` pulls `proxy` in, `udp-dtls` pulls `udp` in (root Cargo.toml).
+    let udp_dtls = FEATURE_ORDER
+        .iter()
+        .position(|f| *f == "udp-dtls")
+        .expect("udp-dtls listed in FEATURE_ORDER");
+    let implied =
+        |name: &str| (name == "proxy" && needed[1]) || (name == "udp" && needed[udp_dtls]);
     FEATURE_ORDER
         .iter()
         .zip(needed)
@@ -143,6 +152,12 @@ fn site_requires(site: &SiteConfig, need: &mut impl FnMut(&str)) {
     }
     if site.tcp.is_some() {
         need("tcp");
+    }
+    if site.udp.is_some() {
+        need("udp");
+    }
+    if site.udp.as_ref().and_then(|u| u.dtls.as_ref()).is_some() {
+        need("udp-dtls");
     }
     if site.upload.is_some() {
         need("upload");
@@ -231,6 +246,25 @@ mod tests {
     }
 
     #[test]
+    fn a_udp_site_needs_udp() {
+        let cfg = config(serde_json::json!({ "sites": [{
+            "port": 8080,
+            "udp": { "targets": ["dns.example:53"] }
+        }] }));
+        assert_eq!(required_features(&cfg), vec!["udp"]);
+    }
+
+    /// `udp-dtls` pulls `udp` in, so the minimal `--features` list names `udp-dtls` alone.
+    #[test]
+    fn a_dtls_site_needs_udp_dtls_only() {
+        let cfg = config(serde_json::json!({ "sites": [{
+            "port": 8080,
+            "udp": { "targets": ["dns.example:53"], "dtls": { "cert": "c.pem", "key": "k.pem" } }
+        }] }));
+        assert_eq!(required_features(&cfg), vec!["udp-dtls"]);
+    }
+
+    #[test]
     fn features_come_out_in_the_fixed_order_without_duplicates() {
         let cfg = config(serde_json::json!({ "sites": [
             { "port": 8080, "compression": true, "static": "./dist", "forwardAuth": { "url": "http://127.0.0.1:1/auth" } },
@@ -290,6 +324,12 @@ mod tests {
                 if *feature == "jwt" && missing.contains(&"consumers") {
                     continue;
                 }
+                // A `udp.dtls` site needs `udp-dtls`, but the "dtls" warning only fires in a build
+                // that has `udp` (a DTLS port is never served in the clear); without it the `udp`
+                // warning is the one shown.
+                if *feature == "udp-dtls" && named.contains(&"udp") {
+                    continue;
+                }
                 assert!(
                     named.contains(feature),
                     "{}: `{feature}` is required but missing, yet feature_warnings() does not name it: {warnings:?}",
@@ -300,7 +340,10 @@ mod tests {
             // or `conduit features` would exit 0 for a config that the server warns about.
             for feature in &named {
                 assert!(
-                    required.contains(feature) || (*feature == "proxy" && required.contains(&"cache")),
+                    required.contains(feature)
+                        || (*feature == "proxy" && required.contains(&"cache"))
+                        // `udp-dtls` pulls `udp` in, so a minimal list names `udp-dtls` alone.
+                        || (*feature == "udp" && required.contains(&"udp-dtls")),
                     "{}: feature_warnings() names `{feature}` but required_features() does not report it ({required:?})",
                     path.display()
                 );

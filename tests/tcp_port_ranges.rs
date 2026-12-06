@@ -190,7 +190,7 @@ fn the_site_cap_counts_the_whole_range() {
     drop(held);
 }
 
-/// The port itself: a range is only for a `tcp` site, holds at most 1024 ports, never 0, and never runs backwards;
+/// The port itself: a range is only for a `tcp` or `udp` site, holds at most 1024 ports, never 0, and never runs backwards;
 /// overlapping listeners (two `tcp` sites, an HTTP site, the Admin API port) are refused. A plain number stays
 /// valid, and a well-formed range validates clean.
 #[test]
@@ -217,7 +217,7 @@ fn the_range_form_is_refused_where_it_would_not_work() {
     assert!(
         errors
             .iter()
-            .any(|e| e.path == "sites[0].port" && e.message.contains("only for a tcp site")),
+            .any(|e| e.path == "sites[0].port" && e.message.contains("only for a tcp")),
         "a range on an HTTP site was not refused: {errors:?}"
     );
 
