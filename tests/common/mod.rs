@@ -83,7 +83,11 @@ impl TestServer {
             log_path,
             _dir: dir,
         };
-        match server.wait_ready(requires_mtls(&config), requires_raw_tcp(&config, port)) {
+        match server.wait_ready(
+            requires_mtls(&config),
+            requires_raw_tcp(&config, port),
+            requires_raw_udp(&config, port),
+        ) {
             Ok(()) => server,
             Err(why) => {
                 let log = server.stderr_tail();
@@ -133,10 +137,18 @@ impl TestServer {
     /// real connection accepted by the TCP proxy (consuming a round-robin
     /// slot), so that site skips straight to the bare connect instead.
     ///
-    /// Also polls `child.try_wait()` on every iteration so that a server that
-    /// exits prematurely (e.g. due to a port-bind failure) is detected
-    /// immediately rather than after the full 15-second deadline.
-    fn wait_ready(&mut self, mtls_required: bool, raw_tcp: bool) -> Result<(), String> {
+    /// `raw_udp` (a `sites[].udp` site on this port) has no probe at all: a
+    /// UDP "connect" always succeeds and a datagram probe would be relayed
+    /// to the site's real upstream. The sockets were bound synchronously
+    /// before the server started (a failed bind exits the process, which the
+    /// liveness check catches), so the admin endpoint answering is the
+    /// readiness evidence.
+    fn wait_ready(
+        &mut self,
+        mtls_required: bool,
+        raw_tcp: bool,
+        raw_udp: bool,
+    ) -> Result<(), String> {
         let health_http = format!("http://127.0.0.1:{}/__health__", self.port);
         let health_https = format!("https://127.0.0.1:{}/__health__", self.port);
         let admin_url = format!("http://127.0.0.1:{}/status", self.admin_port);
@@ -179,6 +191,9 @@ impl TestServer {
             }
             if !admin_ok && probe_admin(&admin_url) {
                 admin_ok = true;
+            }
+            if raw_udp && admin_ok {
+                proxy_ok = true;
             }
             if proxy_ok && admin_ok {
                 return Ok(());
@@ -331,6 +346,38 @@ fn requires_raw_tcp(config: &serde_json::Value, port: u16) -> bool {
             Some(p) if p.is_u64() => p.as_u64() == Some(u64::from(port)),
             // a range ("5000-5010"): the site listens on every port inside it; a single port as a string ("9300"):
             // the site's one port (SitePort reads both)
+            Some(p) if p.is_string() => p.as_str().is_some_and(|text| match text.split_once('-') {
+                Some((first, last)) => {
+                    let (first, last) = (first.trim().parse::<u16>(), last.trim().parse::<u16>());
+                    match (first, last) {
+                        (Ok(first), Ok(last)) => (first..=last).contains(&port),
+                        _ => false,
+                    }
+                }
+                None => text.trim().parse::<u16>() == Ok(port),
+            }),
+            _ => false,
+        }
+    })
+}
+
+/// Detects whether `config` has any site with `udp` on this exact port —
+/// the case where the proxy has no readiness probe at all (see
+/// [`TestServer::wait_ready`]'s doc comment for why the admin endpoint
+/// stands in for it).
+fn requires_raw_udp(config: &serde_json::Value, port: u16) -> bool {
+    let sites = match config.get("sites").and_then(|s| s.as_array()) {
+        Some(sites) => sites.as_slice(),
+        None => std::slice::from_ref(config), // single-site shorthand form
+    };
+    sites.iter().any(|site| {
+        if site.get("udp").is_none() {
+            return false;
+        }
+        match site.get("port") {
+            Some(p) if p.is_u64() => p.as_u64() == Some(u64::from(port)),
+            // a range ("5000-5010"): the site listens on every port inside it; a single port as a
+            // string ("9300"): the site's one port (SitePort reads both)
             Some(p) if p.is_string() => p.as_str().is_some_and(|text| match text.split_once('-') {
                 Some((first, last)) => {
                     let (first, last) = (first.trim().parse::<u16>(), last.trim().parse::<u16>());

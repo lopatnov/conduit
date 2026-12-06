@@ -54,6 +54,14 @@ const _: () = assert!(
     "`conduit-tcp`'s `tcp` feature and the root crate's `tcp` feature must be enabled together"
 );
 const _: () = assert!(
+    conduit_udp::warnings::COMPILED == cfg!(feature = "udp"),
+    "`conduit-udp`'s `udp` feature and the root crate's `udp` feature must be enabled together"
+);
+const _: () = assert!(
+    conduit_udp::warnings::DTLS_COMPILED == cfg!(feature = "udp-dtls"),
+    "`conduit-udp`'s `dtls` feature and the root crate's `udp-dtls` feature must be enabled together"
+);
+const _: () = assert!(
     conduit_ratelimit::warnings::COMPILED == cfg!(feature = "redis"),
     "`conduit-ratelimit`'s `redis` feature and the root crate's `redis` feature must be enabled together"
 );

@@ -14,33 +14,26 @@
 //! * an IPv4-mapped IPv6 source is turned into the IPv4 address it carries, so that the CIDRs of the IP filter match it.
 //!
 //! TLVs are checked and then ignored: nothing in them is used for a decision.
+//!
+//! The v2 checks themselves are one copy for both passthrough transports: the fixed prefix, the address
+//! block and the TLVs live in [`conduit_config_core::proxy_protocol`], and this module re-exports
+//! [`Header`] and [`V2_SIGNATURE`] under their historical paths. What is TCP's own is the front door —
+//! the `Incomplete` semantics of a stream, the v1 text form, and the transport rule (a stream listener
+//! accepts a stream or unspecified transport, never a datagram one).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
+use conduit_config_core::proxy_protocol::{canonical, parse_endpoints, parse_prefix, V2Error};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-/// `\r\n\r\n\0\r\nQUIT\n`, the first 12 bytes of a v2 header.
-pub const V2_SIGNATURE: [u8; 12] = *b"\r\n\r\n\0\r\nQUIT\n";
+pub use conduit_config_core::proxy_protocol::{Header, V2_SIGNATURE};
 
 /// The longest v1 header, with its `\r\n` (the spec: 107 bytes).
 pub const V1_MAX_LEN: usize = 107;
 
 /// The default for `maxHeaderBytes`: room for v2 with the TLVs a cloud load balancer adds (an AWS endpoint id, an SSL block).
 pub const DEFAULT_MAX_HEADER_BYTES: usize = 4096;
-
-/// What a header says about the connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Header {
-    /// No client address: a health check of the load balancer itself (v2 `LOCAL`, v1 `UNKNOWN`), or an address family that
-    /// is not an IP. Keep the address of the socket.
-    Local,
-    /// The client (`source`) and the address it connected to (`destination`).
-    Proxy {
-        source: SocketAddr,
-        destination: SocketAddr,
-    },
-}
 
 /// A header at the start of a buffer: what it says and how many bytes it takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,134 +154,39 @@ fn parse_v2(buf: &[u8], max: usize) -> Result<Parsed, Error> {
     if buf.len() < 16 {
         return Err(Error::Incomplete);
     }
-    let (version, command) = (buf[12] >> 4, buf[12] & 0x0f);
-    if version != 2 {
-        return Err(Error::Invalid("v2 header has a version other than 2"));
-    }
-    if command > 1 {
-        return Err(Error::Invalid(
-            "v2 header has a command other than LOCAL or PROXY",
-        ));
-    }
-    let (family, protocol) = (buf[13] >> 4, buf[13] & 0x0f);
-    let declared = usize::from(u16::from_be_bytes([buf[14], buf[15]]));
-    let total = 16 + declared;
-    if total > max {
-        return Err(Error::TooLong);
-    }
-    if buf.len() < total {
+    let prefix = parse_prefix(buf, max).map_err(v2_error)?;
+    if buf.len() < prefix.total {
         return Err(Error::Incomplete);
     }
-    let body = &buf[16..total];
-    if command == 0 {
+    if prefix.command == 0 {
         // LOCAL: the address block and the TLVs are ignored, whatever they hold.
         return Ok(Parsed {
             header: Header::Local,
-            len: total,
+            len: prefix.total,
         });
     }
     // PROXY. Over a TCP listener only a stream (or unspecified) transport makes sense; a datagram header is a mistake.
-    if protocol > 1 {
+    if prefix.protocol > 1 {
         return Err(Error::Invalid(
             "v2 header is for a transport other than a stream",
         ));
     }
-    let (addresses, rest) = match family {
-        // UNSPEC: the receiver ignores whatever the block holds and uses the address of the socket.
-        0 => {
-            return Ok(Parsed {
-                header: Header::Local,
-                len: total,
-            });
-        }
-        // An IP family with an UNSPEC transport (`0x10`, `0x20`) names no stream: the spec lets the receiver use the address
-        // of the socket, so the advertised endpoints are not believed.
-        1 | 2 if protocol == 0 => {
-            return Ok(Parsed {
-                header: Header::Local,
-                len: total,
-            });
-        }
-        1 => split_block(body, 12)?,
-        2 => split_block(body, 36)?,
-        // UNIX (two 108-byte socket paths): not an IP address Conduit can use, but the TLVs after them are still checked.
-        3 => {
-            let (_, tlvs) = split_block(body, 216)?;
-            check_tlvs(tlvs)?;
-            return Ok(Parsed {
-                header: Header::Local,
-                len: total,
-            });
-        }
-        _ => return Err(Error::Invalid("v2 header has an unknown address family")),
-    };
-    check_tlvs(rest)?;
-    let (source, destination) = if family == 1 {
-        let ip = |o: &[u8]| IpAddr::V4(Ipv4Addr::new(o[0], o[1], o[2], o[3]));
-        (
-            SocketAddr::new(
-                ip(&addresses[0..4]),
-                u16::from_be_bytes([addresses[8], addresses[9]]),
-            ),
-            SocketAddr::new(
-                ip(&addresses[4..8]),
-                u16::from_be_bytes([addresses[10], addresses[11]]),
-            ),
-        )
-    } else {
-        let ip = |o: &[u8]| {
-            let mut b = [0u8; 16];
-            b.copy_from_slice(o);
-            IpAddr::V6(Ipv6Addr::from(b))
-        };
-        (
-            SocketAddr::new(
-                ip(&addresses[0..16]),
-                u16::from_be_bytes([addresses[32], addresses[33]]),
-            ),
-            SocketAddr::new(
-                ip(&addresses[16..32]),
-                u16::from_be_bytes([addresses[34], addresses[35]]),
-            ),
-        )
-    };
+    let header = parse_endpoints(prefix.family, prefix.protocol, &buf[16..prefix.total])
+        .map_err(v2_error)?;
     Ok(Parsed {
-        header: Header::Proxy {
-            source: canonical(source),
-            destination: canonical(destination),
-        },
-        len: total,
+        header,
+        len: prefix.total,
     })
 }
 
-/// The address block of `size` bytes at the start of a v2 body, and the TLVs after it.
-fn split_block(body: &[u8], size: usize) -> Result<(&[u8], &[u8]), Error> {
-    if body.len() < size {
-        return Err(Error::Invalid(
-            "v2 address block is shorter than its family needs",
-        ));
+/// Map the shared v2 checks onto this module's error shape (the transport-specific refusals above never
+/// pass a `NotV2` through: `parse` has already routed on the signature, and `parse_v2` on the 16 bytes).
+fn v2_error(e: V2Error) -> Error {
+    match e {
+        V2Error::NotV2 => Error::NotProxyProtocol,
+        V2Error::Invalid(why) => Error::Invalid(why),
+        V2Error::TooLong => Error::TooLong,
     }
-    Ok(body.split_at(size))
-}
-
-/// The TLVs of a v2 header (`type: u8, length: u16, value`) must tile `tlvs` exactly. The values are not read.
-fn check_tlvs(mut tlvs: &[u8]) -> Result<(), Error> {
-    while !tlvs.is_empty() {
-        if tlvs.len() < 3 {
-            return Err(Error::Invalid("v2 TLV is cut short"));
-        }
-        let len = usize::from(u16::from_be_bytes([tlvs[1], tlvs[2]]));
-        if tlvs.len() < 3 + len {
-            return Err(Error::Invalid("v2 TLV is longer than the header"));
-        }
-        tlvs = &tlvs[3 + len..];
-    }
-    Ok(())
-}
-
-/// An IPv4-mapped IPv6 address as the IPv4 address it carries.
-fn canonical(addr: SocketAddr) -> SocketAddr {
-    SocketAddr::new(addr.ip().to_canonical(), addr.port())
 }
 
 /// Why [`read_header`] gave up.

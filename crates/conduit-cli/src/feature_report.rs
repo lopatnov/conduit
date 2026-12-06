@@ -56,6 +56,7 @@ const BUNDLES: &[(&str, &[&str])] = &[
             "wasm",
             "ext-proc",
             "tcp",
+            "udp",
             "upload",
             "redis",
             "fault-injection",

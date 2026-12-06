@@ -7,6 +7,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **UDP datagram proxy** (`--features udp`, #757): a `udp:` site forwards UDP datagrams between the site's port and
+  `targets`. A session is a client `IP:port` pinned to one upstream on its first datagram and kept for its whole life
+  (round-robin or random), so a multi-datagram exchange (a QUIC or WireGuard handshake, a DNS query and its answer)
+  always reaches the same upstream. Delivery is at-most-once: a datagram that cannot be sent is retried on the
+  remaining targets once each and then dropped, never duplicated. Knobs: `strategy`, `idleTimeoutSecs` (default 20 —
+  UDP has no close, so quiet sessions must be retired; `0` = never), `maxConnections`, `maxConnectionsPerIp` (IPv6
+  per /64), `responsesPerPacket` (default `0` — never end a session early, unlike nginx's default `1`, because an
+  upstream that speaks first must not be dropped), and `rateLimitPerIp` (`limit`, `windowSecs`, `burst` — the token
+  bucket of the HTTP `rateLimit` block, applied per client address). Port ranges work as on a `tcp` site. `proxyProtocol`
+  is accepted as **v2 only** (a header in front of every datagram; `LOCAL` is a health check and passes), and
+  `--features udp-dtls` terminates DTLS on the port (cert/key like `tls`; rides on OpenSSL because rustls has no DTLS,
+  so it is not part of `full`). The HTTP guards (`ipFilter`, `rateLimit`, auth) are refused on a `udp` site — they
+  would be silently ignored — restrict the port with a firewall and use `rateLimitPerIp`.
+
 ### Removed
 
 - Direct dependencies that no code used any more, left over from the move into member crates (#777): `anyhow`, `axum`,

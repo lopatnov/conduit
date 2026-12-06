@@ -15,6 +15,7 @@ use conduit_ratelimit::validate::validate_rate_limit;
 use conduit_redirects::validate::validate_redirect_rules;
 use conduit_static::validate::validate_fallback;
 use conduit_tcp::validate::{validate_proxy_protocol, validate_tcp};
+use conduit_udp::validate::validate_udp;
 use conduit_upload::validate::validate_upload;
 
 use super::auth::validate_api_key;
@@ -43,10 +44,10 @@ fn validate_site_port(site: &SiteConfig, prefix: &str, errors: &mut Vec<Validati
     let Some(port) = site.port else {
         return;
     };
-    if port.is_range() && site.tcp.is_none() {
+    if port.is_range() && site.tcp.is_none() && site.udp.is_none() {
         errors.push(ValidationError::new(
             format!("{prefix}.port"),
-            "a port range is only for a tcp site: an HTTP site listens on one port",
+            "a port range is only for a tcp or udp site: an HTTP site listens on one port",
         ));
     }
     if port.is_inverted() {
@@ -85,11 +86,15 @@ fn validate_site_transport(site: &SiteConfig, prefix: &str, errors: &mut Vec<Val
     if let Some(tcp) = &site.tcp {
         validate_tcp_site(tcp, site, prefix, errors);
     }
+    if let Some(udp) = &site.udp {
+        validate_udp_site(udp, site, prefix, errors);
+    }
     if let Some(pp) = &site.proxy_protocol {
         validate_proxy_protocol(pp, prefix, errors);
         // HTTP and TLS listeners find their policy by the local port. Port 0 binds an OS-assigned port, so the required
-        // header policy would not match (fail open). Plain TCP proxy sites read their policy from the site directly.
-        if site.tcp.is_none() && site.first_port() == Some(0) {
+        // header policy would not match (fail open). Plain TCP proxy sites and UDP sites read their policy from the site
+        // directly.
+        if site.tcp.is_none() && site.udp.is_none() && site.first_port() == Some(0) {
             errors.push(ValidationError::new(
                 format!("{prefix}.port"),
                 "proxyProtocol needs a fixed port: port 0 binds an OS-assigned port, so the PROXY protocol policy cannot match it",
@@ -216,6 +221,59 @@ fn validate_tcp_site_tls(site: &SiteConfig, prefix: &str, errors: &mut Vec<Valid
     }
 }
 
+/// Validate a UDP proxy site configuration.
+fn validate_udp_site(
+    udp: &conduit_udp::UdpConfig,
+    site: &SiteConfig,
+    prefix: &str,
+    errors: &mut Vec<ValidationError>,
+) {
+    validate_udp(
+        udp,
+        site.port.is_some_and(SitePort::is_range),
+        prefix,
+        errors,
+    );
+    // UDP sites cannot be combined with HTTP features.
+    if site.proxy.is_some() {
+        errors.push(ValidationError::new(
+            format!("{prefix}.udp"),
+            "udp cannot be combined with proxy on the same site",
+        ));
+    }
+    if site.static_files.is_some() {
+        errors.push(ValidationError::new(
+            format!("{prefix}.udp"),
+            "udp cannot be combined with static on the same site",
+        ));
+    }
+    // TLS over UDP is DTLS with its own block and backend (OpenSSL): a site-level `tls` block would be
+    // silently ignored, so it is refused instead.
+    if site.tls.is_some() {
+        errors.push(ValidationError::new(
+            format!("{prefix}.tls"),
+            "tls does not apply to a udp site: TLS over UDP is DTLS — set the certificate on udp.dtls",
+        ));
+    }
+    // The PROXY v2 header is plaintext framing at the start of a datagram; on a DTLS port the datagram
+    // is handed to the DTLS engine first, so the header would be read as TLS records and the handshake
+    // would never complete (and the engine map is keyed by the wire peer — the load balancer — so the
+    // clients behind it would share one engine anyway). Refuse the combination: the DTLS site takes
+    // clients directly.
+    if site.proxy_protocol.is_some() && udp.dtls.is_some() {
+        errors.push(ValidationError::new(
+            format!("{prefix}.proxyProtocol"),
+            "proxyProtocol cannot be combined with udp.dtls: the PROXY header would be fed to the DTLS \
+             engine before any handshake, and DTLS behind a load balancer is not supported — the DTLS \
+             port takes clients directly",
+        ));
+    }
+    // A UDP site relays datagrams and runs no filter chain, so an access-control or traffic-control key on it
+    // would be silently ignored: an operator who adds `ipFilter` to a DNS port would believe it is protected.
+    // Refuse it. Per-client datagram limiting lives in `udp.rateLimitPerIp`.
+    refuse_http_only_keys(site, prefix, "udp", "relays datagrams", errors);
+}
+
 /// Validate a TCP proxy site configuration.
 fn validate_tcp_site(
     tcp: &TcpConfig,
@@ -245,6 +303,19 @@ fn validate_tcp_site(
     }
     // A TCP site relays bytes and runs no filter chain, so an access-control or traffic-control key on it would be
     // silently ignored: an operator who adds `ipFilter` to a database port would believe it is protected. Refuse it.
+    refuse_http_only_keys(site, prefix, "tcp", "relays bytes", errors);
+}
+
+/// The HTTP-only keys a passthrough site (`tcp`, `udp`) would silently ignore: refuse each one with the fix in
+/// the message. The two transports share the list and the shape of the refusal; only what the site relays and
+/// how a port is protected differ.
+fn refuse_http_only_keys(
+    site: &SiteConfig,
+    prefix: &str,
+    proto: &str,
+    relays: &str,
+    errors: &mut Vec<ValidationError>,
+) {
     let ignored = [
         ("ipFilter", site.ip_filter.is_some()),
         ("rateLimit", site.rate_limit.is_some()),
@@ -261,7 +332,7 @@ fn validate_tcp_site(
             errors.push(ValidationError::new(
                 format!("{prefix}.{key}"),
                 format!(
-                    "{key} does not apply to a tcp site (it relays bytes and runs no HTTP filters): remove it and \
+                    "{key} does not apply to a {proto} site (it {relays} and runs no HTTP filters): remove it and \
                      restrict who can reach the port with a firewall or network policy"
                 ),
             ));

@@ -172,6 +172,7 @@
           "items": { "$ref": "#/$defs/RouteConfig" }
         },
         "tcp": { "$ref": "#/$defs/TcpConfig" },
+        "udp": { "$ref": "#/$defs/UdpConfig" },
         "proxyProtocol": { "$ref": "#/$defs/ProxyProtocolConfig" },
         "upload": {
           "type": "object",
@@ -254,9 +255,43 @@
         "sendProxyProtocol":   { "type": "string", "enum": ["v1", "v2"], "description": "Write a PROXY protocol header (v1 text or v2 binary) naming the client to the upstream before any client byte. The upstream must expect it. Default: none." }
       }
     },
+    "UdpConfig": {
+      "type": "object",
+      "description": "UDP datagram proxy site (--features udp): datagrams are relayed between the site's port and the targets. A session is a client IP:port pinned to one upstream on its first datagram and kept for its whole life, so a multi-datagram exchange (a QUIC or WireGuard handshake) always reaches the same upstream. Delivery is at-most-once: a datagram that cannot be sent is retried on the remaining targets once each and then dropped. Cannot be combined with proxy, static, or the HTTP guards. For DTLS termination add a dtls block (--features udp-dtls); for a load balancer's PROXY v2 headers add a proxyProtocol block.",
+      "required": ["targets"],
+      "properties": {
+        "targets":             { "type": "array", "minItems": 1, "items": { "type": "string", "description": "Plain host:port, no scheme, e.g. dns:53 or [::1]:53. On a port-range site (port: \"5000-5010\") a bare host is allowed and is reached on the port the client sent to." } },
+        "strategy":            { "type": "string", "default": "round-robin", "description": "round-robin or random (anything else is refused at validation)." },
+        "idleTimeoutSecs":     { "type": "integer", "minimum": 0, "default": 20, "description": "Seconds a session may be quiet, in both directions, before it is dropped and its upstream socket closed; 0 = never. UDP has no close: this timeout is the only thing that retires a session, so it is deliberately low — a DNS or NTP exchange is over in seconds." },
+        "maxConnections":      { "type": "integer", "minimum": 1, "description": "Most sessions open on the site at once; a datagram from a session over it is dropped before an upstream is chosen. Each session holds one upstream socket, so this also caps the file descriptors the site spends on UDP. Default: no limit." },
+        "maxConnectionsPerIp": { "type": "integer", "minimum": 1, "description": "Most sessions open at once from one client address (IPv6: per /64, an IPv4-mapped address counts as the IPv4 it carries). Default: no limit." },
+        "responsesPerPacket":  { "type": "integer", "minimum": 0, "description": "Upstream datagrams expected per client datagram: the session ends once that many have been relayed back (nginx proxy_responses). Default 0 = never end a session early, relay everything until idleTimeoutSecs — safe for bidirectional protocols where an upstream speaks first. Set 1 (or more) for strict request/response protocols." },
+        "rateLimitPerIp":      { "$ref": "#/$defs/PerIpRateLimit" },
+        "dtls":                { "$ref": "#/$defs/DtlsConfig" }
+      }
+    },
+    "PerIpRateLimit": {
+      "type": "object",
+      "description": "Datagrams one client address may send per window (udp.rateLimitPerIp). Same token-bucket shape and names as the HTTP rateLimit block. Without it one client can spend the whole site's maxConnections on junk sessions.",
+      "required": ["limit"],
+      "properties": {
+        "limit":      { "type": "integer", "minimum": 1, "description": "Datagrams one client address may send per windowSecs, sustained." },
+        "windowSecs": { "type": "integer", "minimum": 1, "default": 1, "description": "Window length in seconds." },
+        "burst":      { "type": "integer", "minimum": 0, "description": "Burst capacity on top of limit: the bucket starts with limit + burst tokens and refills at limit / windowSecs per second, so a short spike of limit + burst datagrams passes while the sustained rate stays capped. Default: no burst." }
+      }
+    },
+    "DtlsConfig": {
+      "type": "object",
+      "description": "Terminate DTLS on this site's UDP port (udp.dtls, --features udp-dtls): clients handshake with this certificate and the decrypted datagrams are proxied to targets in the clear. Without the feature the site is refused at start-up with a recompile hint (rustls has no DTLS, so this rides on OpenSSL). Same shape as the site-level tls block's cert/key.",
+      "required": ["cert", "key"],
+      "properties": {
+        "cert": { "type": "string", "description": "Path to the certificate chain (PEM)." },
+        "key":  { "type": "string", "description": "Path to the private key (PEM), matching cert." }
+      }
+    },
     "ProxyProtocolConfig": {
       "type": "object",
-      "description": "Accept the PROXY protocol (v1 and v2) on this site's port (a plain HTTP site, a tcp site, or a site with tls). The header is required and is believed only from trustedSources; any other connection is closed. The client address it carries is used for ipFilter, rate limits, connection caps, logs and X-Forwarded-For.",
+      "description": "Accept the PROXY protocol (v1 and v2) on this site's port (a plain HTTP site, a tcp site, or a site with tls). On a UDP datagram port (sites[].udp) it is v2 only, every datagram carries the header (a v2 LOCAL command is a health check and passes without a client), and timeoutMs does not apply — a datagram is atomic, there is nothing to wait for. The header is required and is believed only from trustedSources; anything else is closed (TCP) or dropped (UDP). The client address it carries is used for ipFilter, rate limits, connection caps, logs and X-Forwarded-For.",
       "required": ["trustedSources"],
       "properties": {
         "trustedSources": { "type": "array", "minItems": 1, "items": { "type": "string", "description": "An IP address or CIDR block of a load balancer, e.g. 10.0.0.0/8 or 2001:db8::1." } },

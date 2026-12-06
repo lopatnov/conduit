@@ -237,7 +237,10 @@ not via `POST /reload`.
 `port`, `tls.cert/key`, `tls.acme.*` (`email`, `directory`, `storage`, `challenge`, `profile`; adding or removing the block on a site), `workers`,
 `global.shutdownTimeoutSecs`, `global.admin.bind`. Sites are matched by listener, not by
 position: adding, removing or reordering sites on a port that is already bound is hot; a port that appears or
-disappears, or a changed `tls.cert/key` on a bound port, needs a restart.
+disappears, or a changed `tls.cert/key` on a bound port, needs a restart. A `tcp` or `udp` site is
+registered once at start with its whole block (targets, limits, timeouts; a `udp` site's DTLS
+certificate), so adding, removing or changing one — or folding sites into a range, or the reverse —
+is cold, and the 400 names it as `sites[port N].tcp` / `sites[port N].udp` (issue #757).
 (`tls.versions`/`tls.ciphers` are rejected at validate-time — see
 [configuration.md — TLS field reference](configuration.md#tls-field-reference)
 — not merely cold-restart-only; issue #189.)

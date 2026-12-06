@@ -9,10 +9,9 @@ use pingora_core::server::ShutdownWatch;
 use pingora_core::services::background::BackgroundService;
 use serde_json::{json, Value};
 
-use super::cold_keys::{
-    acme_by_host, https_client_auth_by_port, proxy_protocol_by_port, tcp_by_port,
-    tcp_claim_by_port, tcp_group_by_port, tcp_group_changed, tcp_tls_by_port,
-};
+pub(crate) use super::cold_keys::detect_cold_changes;
+#[cfg(test)]
+use super::cold_keys::detect_cold_changes_in;
 use crate::config;
 use crate::config::schema::LoggingConfig;
 use crate::config::validate;
@@ -350,204 +349,6 @@ async fn reload_handler(State(state): State<Arc<AppState>>) -> AdminResult<Json<
     Ok(Json(resp))
 }
 
-/// `port -> (tls.cert, tls.key)` for every HTTP listener the config binds. The first site on a port
-/// with a complete manual cert/key pair decides its TLS material, even when a plain or ACME site
-/// comes earlier (as `classify_site_port` does); a port without one is `(None, None)`. TCP-proxy
-/// sites manage their own listeners.
-fn bound_listeners(
-    cfg: &crate::config::schema::AppConfig,
-) -> std::collections::BTreeMap<u16, (Option<String>, Option<String>)> {
-    let mut out: std::collections::BTreeMap<u16, (Option<String>, Option<String>)> =
-        std::collections::BTreeMap::new();
-    for site in cfg.sites.iter().filter(|s| s.tcp.is_none()) {
-        let port = site.port_or(if site.tls.is_some() { 443 } else { 80 });
-        let entry = out.entry(port).or_default();
-        if entry.0.is_none() {
-            if let Some(t) = site.tls.as_ref() {
-                if let (Some(cert), Some(key)) = (&t.cert, &t.key) {
-                    *entry = (Some(cert.clone()), Some(key.clone()));
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Return the list of field paths that changed between `old` and `new` and
-/// require a server restart (cold fields).
-///
-/// Cold fields: `global.workers`, `global.shutdownTimeoutSecs`, `global.admin.bind`, `global.redis.url`,
-/// the set of bound listener ports, each port's `tls.cert`/`tls.key`/`tls.clientAuth`, every field of a site's `tls.acme`, the `tcp`
-/// block and the `tls` block of every TCP site (the TCP services are registered once, at start).
-pub(crate) fn detect_cold_changes(
-    old: &crate::config::schema::AppConfig,
-    new: &crate::config::schema::AppConfig,
-) -> Vec<String> {
-    detect_cold_changes_in(
-        old,
-        new,
-        conduit_config_core::scheme::redis_url_env().as_deref(),
-    )
-}
-
-/// [`detect_cold_changes`] with the value of `CONDUIT_REDIS_URL` given: read once, so both configs see the same one.
-pub(crate) fn detect_cold_changes_in(
-    old: &crate::config::schema::AppConfig,
-    new: &crate::config::schema::AppConfig,
-    env_url: Option<&str>,
-) -> Vec<String> {
-    let mut cold = Vec::new();
-
-    // global.workers / global.shutdownTimeoutSecs / global.admin.bind
-    let old_g = old.global.as_ref();
-    let new_g = new.global.as_ref();
-    if old_g.and_then(|g| g.workers) != new_g.and_then(|g| g.workers) {
-        cold.push("global.workers".to_string());
-    }
-    if old_g.and_then(|g| g.shutdown_timeout_secs) != new_g.and_then(|g| g.shutdown_timeout_secs) {
-        cold.push("global.shutdownTimeoutSecs".to_string());
-    }
-    let old_bind = old_g
-        .and_then(|g| g.admin.as_ref())
-        .and_then(|a| a.bind.as_deref());
-    let new_bind = new_g
-        .and_then(|g| g.admin.as_ref())
-        .and_then(|a| a.bind.as_deref());
-    if old_bind != new_bind {
-        cold.push("global.admin.bind".to_string());
-    }
-    // The one Redis connection of the process is made at start-up from the operator's address (issue #760): a
-    // changed `global.redis.url` would leave every store named `redis` on the old address. Compared as resolved
-    // (file value, else `CONDUIT_REDIS_URL`), so a change the environment overrides is not reported.
-    if crate::config::rate_limit_scan::operator_redis_address_in(old, env_url)
-        != crate::config::rate_limit_scan::operator_redis_address_in(new, env_url)
-    {
-        cold.push("global.redis.url".to_string());
-    }
-
-    // Listeners: the set of bound ports and each port's TLS cert/key. Sites are matched by listener,
-    // not by position, so adding, removing or reordering sites on already-bound ports is hot (a
-    // Kubernetes list is sorted by name, so a position-based check rejected every CRD add/delete).
-    let old_l = bound_listeners(old);
-    let new_l = bound_listeners(new);
-    for port in old_l
-        .keys()
-        .chain(new_l.keys())
-        .collect::<std::collections::BTreeSet<_>>()
-    {
-        match (old_l.get(port), new_l.get(port)) {
-            (Some(_), None) | (None, Some(_)) => cold.push(format!("listeners[{port}].port")),
-            (Some((oc, ok)), Some((nc, nk))) => {
-                if oc != nc {
-                    cold.push(format!("listeners[{port}].tls.cert"));
-                }
-                if ok != nk {
-                    cold.push(format!("listeners[{port}].tls.key"));
-                }
-            }
-            (None, None) => {}
-        }
-    }
-
-    // `tls.clientAuth` of an HTTP listener is loaded into it when it is built: a reload that adds, drops or changes the rule
-    // would otherwise keep the old one (a client certificate still required, or still not) without a word.
-    let old_ca = https_client_auth_by_port(old);
-    let new_ca = https_client_auth_by_port(new);
-    for (port, old_rule) in &old_ca {
-        if let Some(new_rule) = new_ca.get(port) {
-            if old_rule != new_rule {
-                cold.push(format!("listeners[{port}].tls.clientAuth"));
-            }
-        }
-    }
-
-    // TCP sites: the services are registered once, at start, with their `tcp` block, so adding, removing or changing
-    // one (its targets, limits or timeouts) would silently keep the old behaviour until a restart (issue #757). The
-    // service group rides along: folding sites into a range (or the other way) with identical blocks keeps every
-    // port's block, yet the running services — each with its own limits — no longer match the config. A range
-    // merely grown or shrunk into ports nothing else claims moves no port between services, so only its added and
-    // removed ports are reported.
-    let old_t = tcp_by_port(old);
-    let new_t = tcp_by_port(new);
-    let old_g = tcp_group_by_port(old);
-    let new_g = tcp_group_by_port(new);
-    let old_c = tcp_claim_by_port(old);
-    let new_c = tcp_claim_by_port(new);
-    for port in old_t
-        .keys()
-        .chain(new_t.keys())
-        .collect::<std::collections::BTreeSet<_>>()
-    {
-        if old_t.get(port) != new_t.get(port)
-            || tcp_group_changed(&old_g, &old_c, &new_g, &new_c, *port)
-        {
-            cold.push(format!("sites[port {port}].tcp"));
-        }
-    }
-
-    // `tls` of a TCP site: the certificate, the key and `clientAuth` are loaded when its listener is built (issue #757).
-    let old_tt = tcp_tls_by_port(old);
-    let new_tt = tcp_tls_by_port(new);
-    for port in old_tt
-        .keys()
-        .chain(new_tt.keys())
-        .collect::<std::collections::BTreeSet<_>>()
-    {
-        if old_tt.get(port) != new_tt.get(port) {
-            cold.push(format!("sites[port {port}].tls"));
-        }
-    }
-
-    // `proxyProtocol`: the pre-handshake hook of HTTPS listeners, the pre-HTTP hook of plain listeners and the accept side
-    // of tcp services are built at start, so a new list of trusted sources would keep the old one (and a removed block
-    // would keep requiring the header) until a restart (issues #42 and #757).
-    let old_p = proxy_protocol_by_port(old);
-    let new_p = proxy_protocol_by_port(new);
-    for port in old_p
-        .keys()
-        .chain(new_p.keys())
-        .collect::<std::collections::BTreeSet<_>>()
-    {
-        if !crate::config::schema::ProxyProtocolConfig::same_policy(
-            old_p.get(port).copied(),
-            new_p.get(port).copied(),
-        ) {
-            cold.push(format!("sites[port {port}].proxyProtocol"));
-        }
-    }
-
-    // `tls.acme`: every field is read when the certificate is ordered at start-up and by the renewal loop, which
-    // a reload does not restart (issue #555). A change here would silently keep the old account, directory,
-    // storage directory or contact. Sites are matched by `host`, the name the certificate is ordered for.
-    let old_a = acme_by_host(old);
-    let new_a = acme_by_host(new);
-    for host in old_a
-        .keys()
-        .chain(new_a.keys())
-        .collect::<std::collections::BTreeSet<_>>()
-    {
-        match (old_a.get(host), new_a.get(host)) {
-            (Some(o), Some(n)) => {
-                for (name, changed) in [
-                    ("email", o.email != n.email),
-                    ("directory", o.directory != n.directory),
-                    ("storage", o.storage != n.storage),
-                    ("challenge", o.challenge != n.challenge),
-                    ("profile", o.profile != n.profile),
-                ] {
-                    if changed {
-                        cold.push(format!("sites[{host}].tls.acme.{name}"));
-                    }
-                }
-            }
-            (Some(_), None) | (None, Some(_)) => cold.push(format!("sites[{host}].tls.acme")),
-            (None, None) => {}
-        }
-    }
-
-    cold
-}
-
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 /// Extract the `logging.file` path from a `LoggingConfig`, if any.
@@ -738,6 +539,84 @@ mod tests {
     }
 
     #[test]
+    fn a_udp_site_change_is_cold() {
+        let site = |extra: &str| {
+            cfg(&format!(
+                r#"{{"sites":[{{"port":5353,"udp":{{"targets":["dns:53"]{extra}}}}},{{"port":8080}}]}}"#
+            ))
+        };
+        let plain = cfg(r#"{"sites":[{"port":8080}]}"#);
+        // identical: nothing
+        assert!(detect_cold_changes_in(&site(""), &site(""), None).is_empty());
+        let one = vec!["sites[port 5353].udp".to_string()];
+        // a field of the block changed (a cap, a timeout, a target), added, or removed
+        for (old, new) in [
+            (site(""), site(r#","maxConnectionsPerIp":20"#)),
+            (
+                site(r#","maxConnectionsPerIp":20"#),
+                site(r#","maxConnectionsPerIp":50"#),
+            ),
+            (site(""), site(r#","idleTimeoutSecs":60"#)),
+            (plain.clone(), site("")),
+            (site(""), plain),
+        ] {
+            assert_eq!(detect_cold_changes_in(&old, &new, None), one);
+        }
+    }
+
+    #[test]
+    fn merging_or_splitting_udp_sites_is_cold() {
+        // One datagram service is registered per site, with its own session table and limits: folding two
+        // sites into a range (or cutting a range into sites) with the very same block still moves a port
+        // into another service, so it is cold even though every port's `udp` block is identical before and
+        // after. Both ports are reported: 5353's service takes over 5354's sessions, and 5354 changes service.
+        let block = r#","udp":{"targets":["dns:53"],"maxConnectionsPerIp":20}"#;
+        let range = cfg(&format!(
+            r#"{{"sites":[{{"port":"5353-5354"{block}}},{{"port":8080}}]}}"#
+        ));
+        let split = cfg(&format!(
+            r#"{{"sites":[{{"port":5353{block}}},{{"port":5354{block}}},{{"port":8080}}]}}"#
+        ));
+        assert!(detect_cold_changes_in(&range, &range, None).is_empty());
+        assert!(detect_cold_changes_in(&split, &split, None).is_empty());
+        let both = vec![
+            "sites[port 5353].udp".to_string(),
+            "sites[port 5354].udp".to_string(),
+        ];
+        assert_eq!(detect_cold_changes_in(&split, &range, None), both);
+        assert_eq!(detect_cold_changes_in(&range, &split, None), both);
+    }
+
+    #[test]
+    fn a_udp_range_grown_or_shrunk_into_free_ports_is_cold_only_on_the_changed_ones() {
+        // Growing the range leftwards changes the group key of every kept port, but no port moves between
+        // services: only the added port is cold. Shrinking is symmetrical: only the removed port is cold.
+        let old = cfg(r#"{"sites":[{"port":"5353-5360","udp":{"targets":["dns:53"]}}]}"#);
+        let grown = cfg(r#"{"sites":[{"port":"5352-5360","udp":{"targets":["dns:53"]}}]}"#);
+        let shrunk = cfg(r#"{"sites":[{"port":"5353-5359","udp":{"targets":["dns:53"]}}]}"#);
+        let cold = detect_cold_changes_in(&old, &grown, None);
+        assert!(
+            cold.iter().any(|f| f.contains("sites[port 5352].udp")),
+            "the added port must be cold: {cold:?}"
+        );
+        assert!(
+            !cold.iter().any(|f| f.contains("sites[port 5353].udp")
+                || f.contains("sites[port 5356].udp")
+                || f.contains("sites[port 5360].udp")),
+            "the kept ports must not be reported: {cold:?}"
+        );
+        let cold = detect_cold_changes_in(&old, &shrunk, None);
+        assert!(
+            cold.iter().any(|f| f.contains("sites[port 5360].udp")),
+            "the removed port must be cold: {cold:?}"
+        );
+        assert!(
+            !cold.iter().any(|f| f.contains("sites[port 5353].udp")),
+            "the kept ports must not be reported: {cold:?}"
+        );
+    }
+
+    #[test]
     fn the_tls_of_a_tcp_site_is_cold() {
         let site = |tls: &str| {
             cfg(&format!(
@@ -816,6 +695,52 @@ mod tests {
             None
         )
         .is_empty());
+    }
+
+    /// A site with both a `tcp` and a `udp` block claims its port for two transports, and each of the
+    /// two services takes the PROXY hook when it is built at start-up: both keys are tracked, so folding
+    /// a single-transport site into a combined one (or the other way) is cold even with the identical
+    /// policy — the transport that appeared or vanished gains or loses the header requirement.
+    #[test]
+    fn a_combined_site_tracks_both_transports_proxy_protocol() {
+        let pp = r#","proxyProtocol":{"trustedSources":["10.0.0.0/8"]}"#;
+        let udp_only = |extra: &str| {
+            cfg(&format!(
+                r#"{{"sites":[{{"port":5353,"udp":{{"targets":["dns:53"]}}{extra}}},{{"port":8080}}]}}"#
+            ))
+        };
+        let combined = |extra: &str| {
+            cfg(&format!(
+                r#"{{"sites":[{{"port":5353,"tcp":{{"targets":["dns-tcp:53"]}},"udp":{{"targets":["dns:53"]}}{extra}}},{{"port":8080}}]}}"#
+            ))
+        };
+        // The same policy, but the port gained a whole tcp service (folded in) whose hook must be
+        // tracked, so the move reports both the service and the proxy-protocol key.
+        let cold = detect_cold_changes_in(&udp_only(pp), &combined(pp), None);
+        assert_eq!(
+            cold,
+            vec![
+                "sites[port 5353].tcp".to_string(),
+                "sites[port 5353].proxyProtocol".to_string()
+            ]
+        );
+        assert_eq!(
+            detect_cold_changes_in(&combined(pp), &udp_only(pp), None),
+            cold
+        );
+
+        // Inside a combined site, a policy change reports under both transports' keys.
+        let changed = |src: &str| {
+            cfg(&format!(
+                r#"{{"sites":[{{"port":5353,"tcp":{{"targets":["dns-tcp:53"]}},"udp":{{"targets":["dns:53"]}},"proxyProtocol":{{"trustedSources":["{src}"]}}}},{{"port":8080}}]}}"#
+            ))
+        };
+        let cold = detect_cold_changes_in(&changed("10.0.0.0/8"), &changed("192.0.2.1"), None);
+        assert!(
+            cold.contains(&"sites[port 5353].proxyProtocol".to_string())
+                && cold.contains(&"sites[udp port 5353].proxyProtocol".to_string()),
+            "{cold:?}"
+        );
     }
 
     // the environment is part of the address: the same file with a different environment value is not a change of
