@@ -112,7 +112,7 @@ dashmap  = "6"  # v7 is RC as of 2026-05 — upgrade after stable release
 # only crates/conduit-static (own `static` feature) and crates/conduit-upload
 # (own `upload` feature) use it, both gated. Kept as a shared workspace entry.
 mime_guess = "2"
-notify     = "8"
+notify     = "9"
 regex      = "1"
 uuid       = { version = "1", features = ["v4", "fast-rng"] }
 
